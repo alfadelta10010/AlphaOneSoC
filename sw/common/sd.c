@@ -9,11 +9,21 @@
 #include "soc.h"
 
 /* SCK = CLK_HZ / (2 (BAUD + 1)). Identification: the largest BAUD whose SCK
- * is still >= 100 kHz (the spec allows 100 to 400 kHz), capped at the register's 255. Data: BAUD 2, as the device tree caps
- * the card (docs/pins-and-peripherals.md 3: BAUD 1 loses a clock of MISO margin to the pin flop,
- * 2T - 16 ns - R (T = 19.0 ns), which is not positive for the board's ~20-25 ns round trip). */
+ * is still >= 100 kHz (the spec allows 100 to 400 kHz), capped at the register's 255. After it, commands,
+ * responses, tokens and busy run at SD_DATA_BAUD (2: 8.77 MHz at 52.63 MHz, the device tree's cap), and the data
+ * of a block goes faster where the board allows it. */
 #define SD_INIT_BAUD    ((CLK_HZ / 200000u - 1u) > 255u ? 255u : (CLK_HZ / 200000u - 1u))
 #define SD_DATA_BAUD    2u
+/* Read data runs at sd_rx_baud. BAUD 1 is lost to the pin flop (docs/pins-and-peripherals.md 3): the MISO sample
+ * point is inside the chip and the round trip loses a clock, so the margin at BAUD 1 is 2T - 16 ns - R (T = 19.0
+ * ns), positive only for a board round trip R under about 22 ns (4T - 16 ns - R at BAUD 2). So sd_init reads the
+ * CSD at BAUD 2 and then SD_CAL_READS times at SD_FAST_BAUD; if every copy has a good CRC16 and equals the first,
+ * data blocks are read at SD_FAST_BAUD. A CRC16 error there later drops sd_rx_baud to SD_DATA_BAUD for good and
+ * the read is repeated: a board at the edge costs a read, not data. -DSD_FAST_BAUD=2 turns it off. */
+#ifndef SD_FAST_BAUD
+#define SD_FAST_BAUD    1u
+#endif
+#define SD_CAL_READS    8
 /* Written data (tx_block) only goes out on MOSI, which leaves from a flop with SCK, so the card gets BAUD + 1
  * clocks of setup and hold on any board, and nothing is sampled: BAUD 1, 13.16 MHz at 52.63 MHz (the card's
  * default-speed limit is 25 MHz). */
@@ -23,6 +33,7 @@
 
 int sd_sdhc;
 uint32_t sd_blocks;                     /* the card's size in blocks from its CSD (version 2 only); 0 = not known */
+int sd_rx_baud = SD_DATA_BAUD;          /* the BAUD a read block's data runs at (sd_init sets it) */
 
 #define SPI(o) (*reg32(GPIO_BASE + (o)))
 
@@ -62,31 +73,7 @@ static uint8_t acmd(uint8_t c, uint32_t arg)
     return cmd(c, arg, 0x01);
 }
 
-/* CMD9: the CSD (16 bytes and a CRC16, unchecked). A version 2 CSD (SDHC and SDXC) gives C_SIZE, bits 69:48:
- * the card holds (C_SIZE + 1) * 1024 blocks. A failure leaves sd_blocks 0: the card's own limit still applies. */
-static void sd_read_csd(void)
-{
-    uint8_t csd[16];
-    cs_low();
-    if (cmd(9, 0, 0x01) == 0x00) {
-        int t = 0;
-        uint8_t b;
-        while ((b = xfer(0xFF)) != 0xFE && t++ < 100000)
-            ;
-        if (b == 0xFE) {
-            for (int i = 0; i < 16; i++)
-                csd[i] = xfer(0xFF);
-            xfer(0xFF);
-            xfer(0xFF);
-            if ((csd[0] >> 6) == 1) {
-                uint32_t c_size = ((uint32_t)(csd[7] & 0x3F) << 16) | ((uint32_t)csd[8] << 8) | csd[9];
-                sd_blocks = c_size >= 0x3FFFFF ? 0xFFFFFFFFu : (c_size + 1) << 10;   /* 2 TB = 2^32 blocks, saturated */
-            }
-        }
-    }
-    cs_high();
-    xfer(0xFF);
-}
+static int csd_get(uint8_t *csd);
 
 int sd_init(void)
 {
@@ -162,14 +149,29 @@ int sd_init(void)
         if (r != 0x00)
             return 5;
     }
-    sd_blocks = 0;
-    if (sd_sdhc)
-        sd_read_csd();
-    /* 8.77 MHz at 52.63 MHz (the device tree's spi-max-frequency): BAUD 1 would be 13.16 MHz, but it is lost to the pin flop (the
-     * MISO sample point is inside the chip, the round trip loses a clock, 19.0 ns), so on a board the card's data
-     * would arrive too late; BAUD 2 keeps 40 / 35 / 30 ns of margin for round trips of 20 / 25 / 30 ns
-     * (4T - 16 ns - R; docs/pins-and-peripherals.md 3). The bench's card has a short round trip: BAUD 1 passes there. */
+    /* The card has left identification: SD_DATA_BAUD from here on (the CSD used to come at SD_INIT_BAUD). */
     SPI(GPIO_BAUD) = SD_DATA_BAUD;
+    sd_rx_baud = SD_DATA_BAUD;
+    sd_blocks = 0;
+    /* The CSD, at BAUD 2. A version 2 CSD (SDHC and SDXC) gives C_SIZE, bits 69:48: the card holds
+     * (C_SIZE + 1) * 1024 blocks. A failure leaves sd_blocks 0 (the card's own limit still applies) and reads at
+     * BAUD 2. Then the same CSD at SD_FAST_BAUD (the calibration above, at the top of the file). */
+    uint8_t csd[16], again[16];
+    if (csd_get(csd) == 0) {
+        if ((csd[0] >> 6) == 1) {
+            uint32_t c_size = ((uint32_t)(csd[7] & 0x3F) << 16) | ((uint32_t)csd[8] << 8) | csd[9];
+            sd_blocks = c_size >= 0x3FFFFF ? 0xFFFFFFFFu : (c_size + 1) << 10;   /* 2 TB = 2^32 blocks, saturated */
+        }
+        sd_rx_baud = SD_FAST_BAUD;
+        for (int k = 0; k < SD_CAL_READS && sd_rx_baud != SD_DATA_BAUD; k++) {
+            int same = csd_get(again) == 0;
+            for (int i = 0; i < 16; i++)
+                if (again[i] != csd[i])
+                    same = 0;
+            if (!same)
+                sd_rx_baud = SD_DATA_BAUD;
+        }
+    }
     return 0;
 }
 
@@ -242,10 +244,10 @@ static int rx_data(uint8_t *p, int n)
     return got == c ? 0 : 0x30;
 }
 
-/* One data block of a read, CS# low and the command already answered: wait for the token, take 512 bytes
- * and the CRC16 and check it. 0 = ok, 0x10 | x = the card sent the data error token 0000xxxx, 2 = no token,
- * 0x30 = the CRC16 is wrong. */
-static int read_block(uint8_t *p)
+/* One data block of a read, CS# low and the command already answered: wait for the token (at SD_DATA_BAUD),
+ * take n bytes and the CRC16 at sd_rx_baud and check it. 0 = ok, 0x10 | x = the card sent the data error token
+ * 0000xxxx, 2 = no token, 0x30 = the CRC16 is wrong. */
+static int read_data(uint8_t *p, int n)
 {
     for (int t = 0;; t++) {
         uint8_t b = xfer(0xFF);
@@ -256,23 +258,55 @@ static int read_block(uint8_t *p)
         if (t > 100000)
             return 2;
     }
-    return rx_data(p, 512);
+    SPI(GPIO_BAUD) = sd_rx_baud;
+    int rc = rx_data(p, n);
+    SPI(GPIO_BAUD) = SD_DATA_BAUD;
+    return rc;
+}
+
+static int read_block(uint8_t *p)
+{
+    return read_data(p, 512);
+}
+
+/* CMD9: the CSD (16 bytes and its CRC16) at sd_rx_baud, 0 = read and the CRC16 right. */
+static int csd_get(uint8_t *csd)
+{
+    int rc = 1;
+    cs_low();
+    if (cmd(9, 0, 0x01) == 0x00)
+        rc = read_data(csd, 16);
+    cs_high();
+    xfer(0xFF);
+    return rc;
+}
+
+/* After a CRC16 error: if reads ran at SD_FAST_BAUD, run them at SD_DATA_BAUD from now on; 1 = read again. */
+static int slow_down(void)
+{
+    if (sd_rx_baud == SD_DATA_BAUD)
+        return 0;
+    sd_rx_baud = SD_DATA_BAUD;
+    return 1;
 }
 
 int sd_read(uint32_t lba, void *buf)
 {
     uint8_t r;
+    int rc;
     if (!sd_sdhc && lba >= 0x800000)     /* lba * 512 would wrap */
         return 1;
-    cs_low();
-    r = cmd(17, sd_sdhc ? lba : lba * 512, 0x01);
-    if (r != 0x00) {
+    do {
+        cs_low();
+        r = cmd(17, sd_sdhc ? lba : lba * 512, 0x01);
+        if (r != 0x00) {
+            cs_high();
+            return 1;
+        }
+        rc = read_block(buf);
         cs_high();
-        return 1;
-    }
-    int rc = read_block(buf);
-    cs_high();
-    xfer(0xFF);
+        xfer(0xFF);
+    } while (rc == 0x30 && slow_down());    /* a CRC16 error at SD_FAST_BAUD: again at SD_DATA_BAUD */
     return rc;
 }
 
@@ -310,25 +344,34 @@ static int stop_transmission(void)
 }
 
 /* CMD18: n blocks from lba in one transfer, stopped by CMD12. On an error the blocks before it are in buf and the
- * transfer is stopped; the code is sd_read's. */
+ * transfer is stopped; the code is sd_read's. A CRC16 error at SD_FAST_BAUD is read again from that block at SD_DATA_BAUD. */
 int sd_read_blocks(uint32_t lba, void *buf, uint32_t n)
 {
     uint8_t *p = buf, r;
-    int rc = 0;
     if (!range_ok(lba, n))
         return 1;
-    cs_low();
-    r = cmd(18, sd_sdhc ? lba : lba * 512, 0x01);
-    if (r != 0x00) {
+    for (;;) {
+        int rc = 0;
+        uint32_t i;
+        cs_low();
+        r = cmd(18, sd_sdhc ? lba : lba * 512, 0x01);
+        if (r != 0x00) {
+            cs_high();
+            return 1;
+        }
+        for (i = 0; i < n && !rc; i++, p += 512)
+            rc = read_block(p);
+        int st = stop_transmission();
         cs_high();
-        return 1;
+        xfer(0xFF);
+        if (rc != 0x30 || !slow_down())
+            return rc ? rc : st;
+        /* a CRC16 error at SD_FAST_BAUD on block i - 1: it and the rest again, at SD_DATA_BAUD */
+        i--;
+        p -= 512;
+        lba += i;
+        n -= i;
     }
-    for (uint32_t i = 0; i < n && !rc; i++, p += 512)
-        rc = read_block(p);
-    int st = stop_transmission();
-    cs_high();
-    xfer(0xFF);
-    return rc ? rc : st;
 }
 
 /* The data of a write: the start token, 512 bytes and a dummy CRC16 (unchecked in SPI mode), at SD_TX_BAUD and

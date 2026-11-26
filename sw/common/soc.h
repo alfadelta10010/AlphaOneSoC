@@ -106,6 +106,7 @@ int  sd_read_blocks(uint32_t lba, void *buf, uint32_t n);        /* CMD18 + CMD1
 int  sd_write_blocks(uint32_t lba, const void *buf, uint32_t n); /* CMD25 + stop token */
 extern int sd_sdhc;
 extern uint32_t sd_blocks;                             /* size in blocks from the CSD (SDHC/SDXC), 0 = unknown */
+extern int sd_rx_baud;                                 /* BAUD of read data: 1 if sd_init calibrated it, else 2 */
 
 /* uart.c */
 void uart_init(unsigned divisor);
