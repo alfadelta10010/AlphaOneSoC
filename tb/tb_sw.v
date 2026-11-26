@@ -18,6 +18,10 @@
 // SCK [3], MOSI [1], DO gpio_in[1]). +SD_IMAGE=<byte-hex> gives it a disk (sw/tools/mkdisk.sh);
 // +SD_DUMP=<file> writes the disk out when the run ends, for the host to check. A card error
 // (SD model `errors`) turns a PASS into a FAIL.
+// +SD_RT=<ns> (an integer) delays DO on its way to the chip by that much: a board's MISO round
+// trip (pads, the TT mux, wiring). Here the card sees gpio_out, the pre-pinmux taps, which lead
+// the uo_out pins by one clock, so a board with round trip R is +SD_RT = R + TCLK; under TB_PINS
+// it sees the pins and +SD_RT = R. Default 0.
 //
 // +NO_STREAM holds the no-stream strap high through the pin reset (flash streaming off at reset);
 // +RD_LATE the rd_late strap.
@@ -66,7 +70,12 @@ module tb_sw;
     initial rd_late = $test$plusargs("RD_LATE");
     wire [7:0] gpio_out;
     tri1       sd_do;
-    wire [7:0] gpio_in = {6'b000000, sd_do, 1'b0};
+    integer    sd_rt = 0;                  // +SD_RT: DO's extra delay, ns
+    initial if ($value$plusargs("SD_RT=%d", sd_rt)) ;
+    reg        sd_do_rt = 1'b1;
+    always @(sd_do) sd_do_rt <= #(sd_rt) sd_do;
+    wire       sd_miso = (sd_rt > 0) ? sd_do_rt : sd_do;
+    wire [7:0] gpio_in = {6'b000000, sd_miso, 1'b0};
 
 `ifndef TB_PINS
     // The chip's own reset divisor (34); software sets the one it wants. Flash streaming
@@ -80,7 +89,7 @@ module tb_sw;
     wire [15:0] uart_div = {soc.uart_inst.dlm, soc.uart_inst.dll};
 `else
     // The TT top on its pins (uio pin map as tb_tt_um: [0] CS0, [1] SD0, [2] SD1, [3] SCK, [4] SD2, [5] SD3, [6] CS1, [7] CS2).
-    wire [7:0] ui_in = {4'b0000, uart_rx_r, no_stream, sd_do, rd_late};
+    wire [7:0] ui_in = {4'b0000, uart_rx_r, no_stream, sd_miso, rd_late};
     wire [7:0] uo_out, uio_out, uio_oe;
     wire [7:0] uio_in = {1'b1, 1'b1, qspi_io_in[3], qspi_io_in[2], uio_out[3], qspi_io_in[1], qspi_io_in[0], 1'b1};
     tt_um_alfadelta10010_alphaone_soc dut (
