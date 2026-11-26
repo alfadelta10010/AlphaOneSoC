@@ -216,6 +216,32 @@ static uint16_t crc16(uint16_t c, uint8_t b)
     return (uint16_t)((c << 8) ^ crc16_tab[(c >> 8) ^ b]);
 }
 
+/* n bytes of a data block and its CRC16, pipelined as spi-oc-tiny does it: the next byte waits in the holding
+ * register while one is on the wire, so the engine runs bytes back to back while the CPU stores and CRCs the
+ * one before. TXDATA reads the byte received with the one before once TXR says the next one has started; the
+ * last byte, with the engine idle (TXE), is RXDATA. 0 = the CRC16 matches, 0x30 = it does not. */
+static int rx_data(uint8_t *p, int n)
+{
+    uint16_t c = 0, got;
+    SPI(GPIO_TXDATA) = 0xFF;
+    for (int i = 0; i < n; i++) {
+        SPI(GPIO_TXDATA) = 0xFF;             /* byte i + 1: data, or the CRC's high byte after the last */
+        while (!(SPI(GPIO_STATUS) & 2))      /* TXR: byte i is in */
+            ;
+        uint8_t b = SPI(GPIO_TXDATA) & 0xFF;
+        *p++ = b;
+        c = crc16(c, b);
+    }
+    SPI(GPIO_TXDATA) = 0xFF;                 /* the CRC's low byte */
+    while (!(SPI(GPIO_STATUS) & 2))
+        ;
+    got = (uint16_t)((SPI(GPIO_TXDATA) & 0xFF) << 8);
+    while (!(SPI(GPIO_STATUS) & 1))
+        ;
+    got |= SPI(GPIO_RXDATA) & 0xFF;
+    return got == c ? 0 : 0x30;
+}
+
 /* One data block of a read, CS# low and the command already answered: wait for the token, take 512 bytes
  * and the CRC16 and check it. 0 = ok, 0x10 | x = the card sent the data error token 0000xxxx, 2 = no token,
  * 0x30 = the CRC16 is wrong. */
@@ -230,15 +256,7 @@ static int read_block(uint8_t *p)
         if (t > 100000)
             return 2;
     }
-    uint16_t c = 0;
-    for (int i = 0; i < 512; i++) {
-        uint8_t b = xfer(0xFF);
-        *p++ = b;
-        c = crc16(c, b);
-    }
-    uint16_t got = (uint16_t)(xfer(0xFF) << 8);
-    got |= xfer(0xFF);
-    return got == c ? 0 : 0x30;
+    return rx_data(p, 512);
 }
 
 int sd_read(uint32_t lba, void *buf)
