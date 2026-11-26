@@ -14,6 +14,12 @@
  * 2T - 16 ns - R (T = 19.0 ns), which is not positive for the board's ~20-25 ns round trip). */
 #define SD_INIT_BAUD    ((CLK_HZ / 200000u - 1u) > 255u ? 255u : (CLK_HZ / 200000u - 1u))
 #define SD_DATA_BAUD    2u
+/* Written data (tx_block) only goes out on MOSI, which leaves from a flop with SCK, so the card gets BAUD + 1
+ * clocks of setup and hold on any board, and nothing is sampled: BAUD 1, 13.16 MHz at 52.63 MHz (the card's
+ * default-speed limit is 25 MHz). */
+#ifndef SD_TX_BAUD
+#define SD_TX_BAUD      1u
+#endif
 
 int sd_sdhc;
 uint32_t sd_blocks;                     /* the card's size in blocks from its CSD (version 2 only); 0 = not known */
@@ -307,6 +313,20 @@ int sd_read_blocks(uint32_t lba, void *buf, uint32_t n)
     return rc ? rc : st;
 }
 
+/* The data of a write: the start token, 512 bytes and a dummy CRC16 (unchecked in SPI mode), at SD_TX_BAUD and
+ * back to back. A TXDATA write waits only while the holding register is full, so the loop polls nothing and the
+ * engine never idles between bytes; the BAUD writes wait for TXE, so the last byte is out at the return. */
+static void tx_block(uint8_t token, const uint8_t *p)
+{
+    SPI(GPIO_BAUD) = SD_TX_BAUD;
+    SPI(GPIO_TXDATA) = token;
+    for (int i = 0; i < 512; i++)
+        SPI(GPIO_TXDATA) = *p++;
+    SPI(GPIO_TXDATA) = 0xFF;
+    SPI(GPIO_TXDATA) = 0xFF;
+    SPI(GPIO_BAUD) = SD_DATA_BAUD;
+}
+
 /* Wait out the busy (DO low) after a data response or the stop token. 0 = done, 3 = the card never finished. */
 static int wait_busy(void)
 {
@@ -340,11 +360,7 @@ int sd_write(uint32_t lba, const void *buf)
         return 1;
     }
     xfer(0xFF);
-    xfer(0xFE);
-    for (int i = 0; i < 512; i++)
-        xfer(*p++);
-    xfer(0xFF);
-    xfer(0xFF);
+    tx_block(0xFE, p);
     r = xfer(0xFF);
     /* Busy (DO low) follows the data response, accepted or not: wait it out before CS# goes high, or the
      * next command meets a card that is still busy. */
@@ -386,11 +402,8 @@ int sd_write_blocks(uint32_t lba, const void *buf, uint32_t n)
     }
     for (uint32_t i = 0; i < n && !rc; i++) {
         xfer(0xFF);
-        xfer(0xFC);
-        for (int j = 0; j < 512; j++)
-            xfer(*p++);
-        xfer(0xFF);
-        xfer(0xFF);
+        tx_block(0xFC, p);
+        p += 512;
         r = xfer(0xFF);
         if (wait_busy())
             rc = 3;
