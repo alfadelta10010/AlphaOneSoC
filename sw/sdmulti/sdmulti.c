@@ -41,6 +41,7 @@ int main(void)
     printf("sdmulti: init rc=%d sdhc=%d\n", rc, sd_sdhc);
     if (rc)
         return 0;
+    printf("sdmulti: rx baud %d\n", sd_rx_baud);
     multi_at(0);
     multi_at(4000);
     for (int i = 0; i < 6 * 512; i++)
@@ -78,6 +79,7 @@ int main(void)
         printf("sdmulti: past 4 GB (0x7FFFF9 x8, the last block is 0x800000) read rc=%d write rc=%d\n", sd_read_blocks(0x7FFFF9u, b, 8), sd_write_blocks(0x7FFFF9u, a, 8));
     }
     printf("sdmulti: single after rc=%d\n", sd_read(1, one));
+    printf("sdmulti: rx baud at the end %d\n", sd_rx_baud);
     printf("sdmulti: done\n");
     return 0;
 }

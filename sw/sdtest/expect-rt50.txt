@@ -1,0 +1,16 @@
+# SDHC card behind a board round trip of 31 ns (+SD_RT=50: 31 ns and the pinmux clock at the bench's 19 ns; BAUD 1 fails from +SD_RT=44): the CSD read at BAUD 1 is wrong, so reads stay at BAUD 2 and every request is right
++ sdtest: init rc=0 sdhc=1
++ sdtest: rx baud 2
++ sdtest: read 0 rc=0 b0=eb b510=55 b511=aa
++ sdtest: read 4095 rc=0
++ sdtest: read 123 rc=0
++ sdtest: write 5000 rc=0
++ sdtest: readback 5000 rc=0 match=1
++ sdtest: write 8191 rc=0
++ sdtest: readback 8191 rc=0 match=1
++ sdtest: read 8192 rc=1
++ sdtest: write 8192 rc=1
++ sdtest: rx baud at the end 2
++ sdtest: done
++ 0 errors, 2 expected
+- ERROR

@@ -36,6 +36,7 @@ int main(void)
     printf("sdtest: init rc=%d sdhc=%d\n", rc, sd_sdhc);
     if (rc)
         return 0;
+    printf("sdtest: rx baud %d\n", sd_rx_baud);  /* 1 if the CSD read at BAUD 1 matched the BAUD 2 copy, else 2 */
 
     rc = sd_read(0, chk);
     printf("sdtest: read 0 rc=%d b0=%02x b510=%02x b511=%02x\n", rc, chk[0], chk[510], chk[511]);
@@ -71,6 +72,7 @@ int main(void)
         printf("sdtest: read 8192 rc=%d\n", sd_read(8192, chk));
         printf("sdtest: write 8192 rc=%d\n", sd_write(8192, buf));
     }
+    printf("sdtest: rx baud at the end %d\n", sd_rx_baud);   /* 2 once a CRC16 error at BAUD 1 slowed reads down */
     printf("sdtest: done\n");
     return 0;
 }

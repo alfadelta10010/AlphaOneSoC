@@ -292,7 +292,8 @@ SDTESTS := sdhc: sdsc:+SD_SDSC v1:+SD_V1 rderr:+SD_RDERR=123 wrerr:+SD_WRRESP=0d
            wrerr1:+SD_WRRESP=0d,+SD_WRONCE \
            staterr:+SD_STATUS=01 absent:+SD_ABSENT stuck:+SD_STUCK_DO never:+SD_BUSY=5000 \
            slow:+SD_BUSY=1500 cmd8bad:+SD_CMD8BAD no16:+SD_SDSC,+SD_NO16 \
-           big32g:+SD_SPARSE,+SD_BLKS=67108864 big1t:+SD_SPARSE,+SD_BLKS=2147483648 rdcrc:+SD_RDCRC=123 sdscbig:+SD_SDSC,+SD_SPARSE,+SD_BLKS=4194304
+           big32g:+SD_SPARSE,+SD_BLKS=67108864 big1t:+SD_SPARSE,+SD_BLKS=2147483648 rdcrc:+SD_RDCRC=123 sdscbig:+SD_SDSC,+SD_SPARSE,+SD_BLKS=4194304 \
+           rt50:+SD_RT=50
 .PHONY: run-sdtest-all
 run-sdtest-all: sdtest $(BUILD)/$(BENCH)/sim $(sdtest_RUNDEP)
 	@for v in $(SDTESTS); do n=$${v%%:*}; a=$$(echo "$${v#*:}" | tr ',' ' '); \
@@ -310,7 +311,7 @@ sdmulti_RUNARGS := +SD_IMAGE=$(BUILD)/fatfs/disk-fat12.hex
 $(eval $(call PAYLOAD,sdmulti))
 SDMULTIS := sdhc: sdsc:+SD_SDSC,+SD_SPARSE,+SD_BLKS=8388608 v1:+SD_V1,+SD_SPARSE,+SD_BLKS=8388608 rdcrc:+SD_RDCRC=203 \
             rderr:+SD_RDERR=203 wrerr:+SD_WRRESP=0d,+SD_WRONCE \
-            big32g:+SD_SPARSE,+SD_BLKS=67108864 big1t:+SD_SPARSE,+SD_BLKS=2147483648
+            big32g:+SD_SPARSE,+SD_BLKS=67108864 big1t:+SD_SPARSE,+SD_BLKS=2147483648 rt50:+SD_RT=50
 .PHONY: sdmulti run-sdmulti run-sdmulti-all
 run-sdmulti-all: sdmulti $(BUILD)/$(BENCH)/sim $(sdmulti_RUNDEP)
 	@for v in $(SDMULTIS); do n=$${v%%:*}; a=$$(echo "$${v#*:}" | tr ',' ' '); \
