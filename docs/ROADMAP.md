@@ -93,7 +93,7 @@ the SSD1331's 150 ns minimum SCK period needs DIV = 3 (3.9 MHz).
 | Need | Why | Change |
 |---|---|---|
 | Receive (MISO) | Every SD response and data block comes back on MISO | Synchronise MISO, shift it into the same shift register on the sampling edge, keep the received byte readable |
-| 100-400 kHz during card initialisation | SD spec: identification mode runs at 400 kHz or less | 8-bit divisor: SCK = clk / (2 x (BAUD + 1)), 103 kHz to 26.3158 MHz at 52.63 MHz. Data transfer at 8.77 MHz (BAUD = 2, the device tree's cap; BAUD 1 is lost to the pin flop) |
+| 100-400 kHz during card initialisation | SD spec: identification mode runs at 400 kHz or less | 8-bit divisor: SCK = clk / (2 x (BAUD + 1)), 103 kHz to 26.3158 MHz at 52.63 MHz. Data transfer at 8.77 MHz under Linux (BAUD = 2, the device tree's cap; BAUD 1 is lost to the pin flop). The bare-metal driver sends block data at 13.16 MHz (BAUD 1: sending has no round trip) and reads it at BAUD 1 when `sd_init`'s CSD calibration passes, else BAUD 2 (`docs/pins-and-peripherals.md`, SPI timing) |
 | Mode 0 | SD's SPI mode is mode 0 (most cards also work in mode 3); the OLED is mode 3 | CPOL and CPHA bits |
 | A second chip select | SD and OLED share MOSI/SCK | SD CS# on `uo_out[7]` as an ordinary OUT bit |
 

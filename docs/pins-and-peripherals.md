@@ -570,6 +570,16 @@ bit 2 and RES# = bit 6 are `dc-gpios` / `reset-gpios`).
   internal and the round trip loses one clock (19.0 ns). At BAUD 2 the card
   keeps 40 / 35 / 30 ns of margin for round trips of 20 / 25 / 30 ns (4T - 16 - R); at
   BAUD 1 it is +2 / -3 / -8 ns (2T - 16 - R): not usable on the board. Never use BAUD 0 to receive.
+  Sending is not affected: MOSI and SCK leave together, so any BAUD the
+  device's clock limit allows works for data that is only sent.
+  The bare-metal SD driver (`sw/common/sd.c`) uses that. Commands, responses,
+  tokens and busy stay at BAUD 2. A written block's data goes at BAUD 1
+  (13.16 MHz), through the holding register with no polling. A read block's
+  data goes at `sd_rx_baud`: `sd_init` reads the CSD at BAUD 2 and then 8 times
+  at BAUD 1, and BAUD 1 is kept only if every copy has a good CRC16 and
+  matches. A CRC16 error at BAUD 1 later moves reads to BAUD 2 for good and
+  repeats the read. `-DSD_FAST_BAUD=2` turns BAUD 1 reads off. Linux keeps
+  the device tree's BAUD 2.
 * **Modes.** The driver writes CONTROL and BAUD before every transfer with
   the mode of the last device set up, so run every device on the bus in the
   same mode (mode 3 on the author's board).
