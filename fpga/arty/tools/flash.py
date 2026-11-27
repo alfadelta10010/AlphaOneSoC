@@ -76,6 +76,10 @@ def main():
     ap.add_argument("--id", action="store_true")
     ap.add_argument("--no-verify", action="store_true")
     ap.add_argument("--no-release", action="store_true")
+    ap.add_argument("--capture", metavar="FILE", help="after release, switch to --soc-baud and write the SoC's UART to FILE")
+    ap.add_argument("--soc-baud", type=int, default=113430)
+    ap.add_argument("--cap-timeout", type=float, default=60)
+    ap.add_argument("--cap-until", default="ALL PASS", help="stop capturing at the first line starting with this (or FAILED)")
     ap.add_argument("--sim", metavar="VVP", help="vvp binary of tb_bridge")
     a = ap.parse_args()
     port = SimPort([a.sim, "+STDIN"]) if a.sim else Port(a.port, a.baud)
@@ -106,6 +110,18 @@ def main():
     if not a.no_release:
         port.write(b"X"); port.read(1)
         print("SoC released")
+        if a.capture and not a.sim:
+            port.s.baudrate = a.soc_baud
+            print("capturing at %d baud (port reports %d)" % (a.soc_baud, port.s.baudrate))
+            buf = bytearray(); t0 = time.time(); done = False
+            with open(a.capture, "wb") as fo:
+                while time.time() - t0 < a.cap_timeout and not done:
+                    d = port.s.read(256)
+                    if d:
+                        buf += d; fo.write(d); fo.flush()
+                        for l in buf.decode("latin1").split("\n"):
+                            if l.startswith(a.cap_until) or l.startswith("FAILED"): done = True
+            print("capture %s after %.1f s, %d bytes" % ("complete" if done else "TIMEOUT", time.time() - t0, len(buf)))
     port.close()
 
 if __name__ == "__main__": main()
