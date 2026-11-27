@@ -11,7 +11,8 @@
 // clocks after all three allow it (the wrapper needs clock edges after release). The flash bridge
 // (flash_bridge.v) owns JB while it holds the SoC in reset; it is the only logic besides the reset.
 module arty_top #(
-    parameter real CLK_DIVIDE = 19.0
+    parameter real CLK_DIVIDE = 19.0,
+    parameter RD_LATE = 0            // 1 = strap ui_in[0] (qspi_rd_late) high in the fabric, as SW0 does
 ) (
     input  wire       CLK100MHZ,
     input  wire       ck_rst,          // RESET button, active low
@@ -65,7 +66,7 @@ module arty_top #(
     end
 
     // ---- the wrapper
-    wire [7:0] ui_in = {ja[7:4], ja[3] & uart_txd_in, ja[2] | sw[1], ja[1], ja[0] | sw[0]};
+    wire [7:0] ui_in = {ja[7:4], ja[3] & uart_txd_in, ja[2] | sw[1], ja[1], ja[0] | sw[0] | RD_LATE[0]};
     tt_um_alfadelta10010_alphaone_soc soc (
         .ui_in(ui_in), .uo_out(uo_out), .uio_in(uio_in), .uio_out(uio_out), .uio_oe(uio_oe),
         .ena(1'b1), .clk(clk), .rst_n(rst_n_r));

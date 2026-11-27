@@ -82,6 +82,7 @@ def main():
     ap.add_argument("--cap-timeout", type=float, default=60)
     ap.add_argument("--cap-until", default="ALL PASS", help="stop capturing at the first line starting with this (or FAILED)")
     ap.add_argument("--status", action="store_true", help="enter the bridge, print the run monitor (counters since the SoC's last reset release), release")
+    ap.add_argument("--post-status", action="store_true", help="with --capture: afterwards read the run monitor in the same open")
     ap.add_argument("--sim", metavar="VVP", help="vvp binary of tb_bridge")
     a = ap.parse_args()
     port = SimPort([a.sim, "+STDIN"]) if a.sim else Port(a.port, a.baud)
@@ -128,6 +129,14 @@ def main():
                         buf += d; fo.write(d); fo.flush()
                         for l in buf.decode("latin1").split("\n"):
                             if l.startswith(a.cap_until) or l.startswith("FAILED"): done = True
+            if a.post_status:                      # same open (no DTR pulse): enter the bridge again and read the monitor
+                port.s.baudrate = a.baud; port.flush(); port.write(MAGIC)
+                if port.wait_for(b"B"):
+                    port.write(b"S"); d = port.read(8)
+                    print("run monitor: sck_rises=%d cs0_falls=%d cs1_falls=%d cs2_falls=%d uart_tx_start_edges=%d releases=%d" % (
+                        int.from_bytes(d[0:3], "little"), d[3], d[4], d[5], d[6], d[7]))
+                    port.write(b"X"); port.read(1)
+                else: print("no bridge answer after the capture")
             print("capture %s after %.1f s, %d bytes" % ("complete" if done else "TIMEOUT", time.time() - t0, len(buf)))
     port.close()
 
