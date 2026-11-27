@@ -69,24 +69,26 @@ module flash_bridge #(
     reg [15:0] tx_cnt;
     reg [3:0]  tx_bit;                // 0 = idle
     reg [9:0]  tx_sh;
+    reg        tx_d0;
     reg        tx_r;
     assign tx = tx_r;
     reg       push; reg [7:0] push_d;
     always @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin f_wr <= 0; f_rd <= 0; tx_bit <= 0; tx_cnt <= 0; tx_r <= 1'b1; tx_sh <= 10'h3FF; end
+        if (!rst_n) begin f_wr <= 0; f_rd <= 0; tx_bit <= 0; tx_cnt <= 0; tx_r <= 1'b1; tx_sh <= 10'h3FF; tx_d0 <= 1'b1; end
         else begin
             if (push && !f_full) begin fifo[f_wr[1:0]] <= push_d; f_wr <= f_wr + 1'b1; end
             if (tx_bit == 0) begin
-                if (!f_empty) begin
-                    tx_sh <= {1'b1, fifo[f_rd[1:0]], 1'b0}; f_rd <= f_rd + 1'b1;
-                    tx_bit <= 1; tx_cnt <= BR_DIV - 1;
+                if (!f_empty) begin                          // frame {stop, data, start}: the start bit goes out now
+                    tx_r <= 1'b0; tx_sh <= {1'b1, 1'b1, fifo[f_rd[1:0]][7:1]}; tx_d0 <= fifo[f_rd[1:0]][0];
+                    f_rd <= f_rd + 1'b1; tx_bit <= 1; tx_cnt <= BR_DIV - 1;
                 end
             end else if (tx_cnt != 0) tx_cnt <= tx_cnt - 1'b1;
             else begin
                 tx_cnt <= BR_DIV - 1;
-                if (tx_bit == 1) begin tx_r <= tx_sh[0]; tx_sh <= {1'b1, tx_sh[9:1]}; tx_bit <= 2; end
-                else if (tx_bit <= 10) begin tx_r <= tx_sh[0]; tx_sh <= {1'b1, tx_sh[9:1]}; tx_bit <= tx_bit + 1'b1; end
-                else begin tx_r <= 1'b1; tx_bit <= 0; end
+                if (tx_bit == 1) begin tx_r <= tx_d0; tx_bit <= 2; end                 // data bit 0
+                else if (tx_bit <= 8) begin tx_r <= tx_sh[0]; tx_sh <= {1'b1, tx_sh[9:1]}; tx_bit <= tx_bit + 1'b1; end   // bits 1..7
+                else if (tx_bit == 9) begin tx_r <= 1'b1; tx_bit <= 10; end            // stop bit
+                else tx_bit <= 0;
             end
         end
     end

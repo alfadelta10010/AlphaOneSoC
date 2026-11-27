@@ -66,7 +66,7 @@ module tb_bridge;
         integer t;
         begin
             t = 0;
-            while (rx_n - rx_rd < n && t < 2000000) begin #1000; t = t + 1; end
+            while (rx_n - rx_rd < n && t < 3000) begin #1000; t = t + 1; end
             if (rx_n - rx_rd < n) begin errs = errs + 1; $display("FAIL %0s: timeout, got %0d of %0d", what, rx_n - rx_rd, n); end
         end
     endtask
@@ -121,15 +121,16 @@ module tb_bridge;
         send_byte(8'hA5); send_byte(8'hA5); send_byte(8'h5A); send_byte(8'h41); send_byte(8'h52); send_byte(8'h54);
         #(50 * 1000);
         if (dut.own !== 1'b0 || rx_n != 0) begin errs = errs + 1; $display("FAIL near-miss entered bridge mode"); end
-        // entry
+        $display("step entry"); // entry
         magic; expect_n(1, "entry"); chk_resp("entry B", "B");
         if (dut.own !== 1'b1 || dut.rst_n_r !== 1'b0) begin errs = errs + 1; $display("FAIL SoC not held in reset"); end
         if (jb[7:4] !== 4'b1111) begin errs = errs + 1; $display("FAIL WP/HOLD/CS1/CS2 not high: %b", jb); end
         // unknown command
         send_byte("Z"); expect_n(1, "unknown"); chk_resp("unknown ?", "?");
-        // JEDEC id
+        $display("step jedec");
         txn(4); send_byte(8'h9F); send_byte(0); send_byte(0); send_byte(0); expect_n(4, "jedec");
         rx_rd = rx_rd + 1; chk_resp("jedec ef", 8'hEF); chk_resp("jedec 70", 8'h70); chk_resp("jedec 18", 8'h18);
+        $display("step erase");
         // write enable, erase sector 0x001000, poll
         txn(1); send_byte(8'h06); expect_n(1, "wren"); rx_rd = rx_rd + 1;
         txn(4); send_byte(8'h20); send_byte(0); send_byte(8'h10); send_byte(0); expect_n(4, "erase"); rx_rd = rx_rd + 4;
@@ -140,6 +141,7 @@ module tb_bridge;
         end
         if (i != 101 && i != 100) begin errs = errs + 1; $display("FAIL erase never completed"); end
         if (flash.n_erase != 1) begin errs = errs + 1; $display("FAIL erase count %0d", flash.n_erase); end
+        $display("step program");
         // page program: 256 bytes at 0x001000
         for (i = 0; i < 256; i = i + 1) pg[i] = i * 7 + 3;
         txn(1); send_byte(8'h06); expect_n(1, "wren2"); rx_rd = rx_rd + 1;
@@ -151,6 +153,7 @@ module tb_bridge;
             if (rxq[rx_rd % 65536][0] === 1'b0) i = 100;
             rx_rd = rx_rd + 1;
         end
+        $display("step readback");
         // read back 256 bytes with 03
         txn(260); send_byte(8'h03); send_byte(0); send_byte(8'h10); send_byte(0);
         for (i = 0; i < 256; i = i + 1) send_byte(0);
@@ -159,7 +162,7 @@ module tb_bridge;
             if (rxq[rx_rd % 65536] !== pg[i]) begin errs = errs + 1; if (errs < 8) $display("FAIL readback[%0d] %h want %h", i, rxq[rx_rd % 65536], pg[i]); end
             rx_rd = rx_rd + 1;
         end
-        // exit
+        $display("step exit");
         send_byte("X"); expect_n(1, "exit"); chk_resp("exit x", "x");
         #(20 * 1000);
         if (dut.own !== 1'b0) begin errs = errs + 1; $display("FAIL own still set after X"); end
