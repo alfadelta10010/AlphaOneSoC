@@ -5,6 +5,8 @@
   flash.py --id -p ...                         only read the JEDEC id (expects ef 70 18)
   flash.py --sim image.bin                     drive the bridge bench (sim/tb_bridge.v +STDIN) instead of a port
 
+One 'T' transaction is limited to <= 1024 bytes (the bridge's TX frame is 1 clock longer than the host's at 921600, so a
+longer back-to-back burst could overflow its 4-byte echo FIFO); flash.py sends <= 260. The port is opened with DTR/RTS low.
 Entry: bytes A5 5A 41 52 54 59 at 921600 baud; the bridge answers 'B'. Then 'T' nh nl data = one SPI
 transaction (CS0 low .. high), every byte is echoed with the MISO byte. 'X' releases the SoC.
 """
@@ -15,12 +17,24 @@ MAGIC = bytes([0xA5, 0x5A, 0x41, 0x52, 0x54, 0x59])
 class Port:
     def __init__(self, dev, baud):
         import serial
-        self.s = serial.Serial(dev, baud, timeout=2)
+        # DTR/RTS low BEFORE open: pyserial asserts DTR on open, and with the Arty's reset jumper fitted DTR drives ck_rst
+        self.s = serial.Serial()
+        self.s.port, self.s.baudrate, self.s.timeout = dev, baud, 2
+        self.s.dtr = False; self.s.rts = False
+        self.s.open()
     def write(self, b): self.s.write(b)
     def read(self, n):
         d = self.s.read(n)
         if len(d) != n: raise IOError("timeout: got %d of %d bytes" % (len(d), n))
         return d
+    def flush(self): self.s.reset_input_buffer()
+    def wait_for(self, ch, timeout=2.0):
+        """Read until ch arrives (SoC traffic at 113 kbaud shows up as garbage at 921600) or time out."""
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            d = self.s.read(1)
+            if d == ch: return True
+        return False
     def close(self): self.s.close()
 
 class SimPort:
@@ -39,6 +53,8 @@ class SimPort:
             l = self.p.stdout.readline()
             if not l: raise IOError("bench ended")
             if l.startswith("R"): return bytes(int(x, 16) for x in l.split()[1:])
+    def flush(self): pass
+    def wait_for(self, ch, timeout=2.0): return self.read(1) == ch
     def close(self):
         self.p.stdin.write("QUIT\n"); self.p.stdin.flush(); print(self.p.stdout.read().strip().splitlines()[-1:])
 
@@ -63,8 +79,11 @@ def main():
     ap.add_argument("--sim", metavar="VVP", help="vvp binary of tb_bridge")
     a = ap.parse_args()
     port = SimPort([a.sim, "+STDIN"]) if a.sim else Port(a.port, a.baud)
+    port.flush()
     port.write(MAGIC)
-    if port.read(1) != b"B": sys.exit("bridge did not answer B")
+    if not port.wait_for(b"B"): sys.exit("bridge did not answer B")
+    for c in (b"\xff", b"\x66", b"\x99"):          # leave continuous-read mode, reset the flash
+        txn(port, c)
     jid = txn(port, b"\x9f\x00\x00\x00")[1:]
     print("JEDEC id: " + " ".join("%02x" % x for x in jid))
     if jid != bytes([0xEF, 0x70, 0x18]): sys.exit("unexpected JEDEC id (want ef 70 18)")

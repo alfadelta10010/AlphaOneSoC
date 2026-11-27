@@ -28,9 +28,13 @@ phys_opt_design
 report_timing_summary -file $out/timing.rpt
 report_utilization -hierarchical -file $out/util.rpt
 report_drc -file $out/drc.rpt
-write_bitstream -force $out/arty.bit
-
 set setup [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -setup]]
 set hold  [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -hold]]
-puts "arty: part $part clk_divide $div: WNS $setup ns, WHS $hold ns, bitstream $out/arty.bit"
+puts "arty: part $part clk_divide $div: WNS $setup ns, WHS $hold ns"
 report_utilization
+if {$setup < 0 || $hold < 0} {
+    puts "arty: TIMING NOT MET (WNS $setup, WHS $hold): no bitstream written, see $out/timing.rpt"
+    exit 1
+}
+write_bitstream -force $out/arty.bit
+puts "arty: bitstream $out/arty.bit"
