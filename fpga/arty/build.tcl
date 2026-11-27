@@ -1,5 +1,5 @@
 # Vivado non-project flow for arty_top. Run on the sandbox through ~/regr/slot.sh --big:
-#   vivado -mode batch -nojournal -log build/vivado.log -source build.tcl -tclargs <part> <clk divide> [pindir] [force_rdlate] [force_nostream]
+#   vivado -mode batch -nojournal -log build/vivado.log -source build.tcl -tclargs <part> <clk divide> [pindir] [force_rdlate] [force_nostream] [in_delay]
 # part default xc7a100tcsg324-1 (100T) or xc7a35ticsg324-1L; clk divide 19 = 52.63 MHz (default), 20 = 50, 25 = 40, 32 = 31.25.
 # RTL: pin src/ (from `git archive $PIN src` in build/pin, checked by `make manifest`) minus src/rf_top.v, plus rtl/.
 set_param general.maxThreads 2
@@ -8,6 +8,7 @@ set div  [expr {$argc > 1 ? [lindex $argv 1] : 19.0}]
 set here [file dirname [file normalize [info script]]]
 set rdl  [expr {$argc > 3 ? [lindex $argv 3] : 0}]
 set nst  [expr {$argc > 4 ? [lindex $argv 4] : 0}]
+set ind  [expr {$argc > 5 ? [lindex $argv 5] : 0}]
 set pin  [expr {$argc > 2 ? [lindex $argv 2] : "$here/build/pin"}]
 set out  $here/build
 file mkdir $out
@@ -21,7 +22,7 @@ read_verilog -sv [list $here/rtl/arty_clk.v $here/rtl/flash_bridge.v $here/rtl/r
 read_xdc $here/arty.xdc
 if {[info exists ::env(IO_CONSTR)] && $::env(IO_CONSTR) == 1} { read_xdc $here/arty_io.xdc }
 
-synth_design -top arty_top -part $part -generic CLK_DIVIDE=$div -generic FORCE_RDLATE=$rdl -generic FORCE_NOSTREAM=$nst
+synth_design -top arty_top -part $part -generic CLK_DIVIDE=$div -generic FORCE_RDLATE=$rdl -generic FORCE_NOSTREAM=$nst -generic IN_DELAY=$ind
 report_utilization -file $out/util_synth.rpt
 opt_design
 if {[info exists ::env(PLACE_DIR)] && $::env(PLACE_DIR) ne ""} { place_design -directive $::env(PLACE_DIR) } else { place_design }

@@ -64,7 +64,8 @@ Divisors: MB_DIV=1 is 3.29 Mbaud at 52.63 MHz, which the FTDI cannot receive, so
 ## Test-only wrapper options
 `arty_top` parameters `FORCE_RDLATE` (ORs 1 into ui_in[0], the qspi_rd_late strap) and `FORCE_NOSTREAM` (ORs 1 into ui_in[2], no flash
 streaming) stand in for SW0 / SW1 when nobody can flip the switches: `make bit FORCE_RDLATE=1 FORCE_NOSTREAM=1`. Both default 0. The SoC is untouched.
-`F_MHZ` and these two options change the netlist or the clock, so each variant is its own bitstream.
+`IN_DELAY` (0..3, default 0, test only) puts that many clk register stages between the JB data pins and the SoC's uio_in (the bridge and the run monitor keep seeing the pins): a longer round trip, used to exercise `FORCE_RDLATE`.
+`F_MHZ` and these options change the netlist or the clock, so each variant is its own bitstream.
 
 ## Board results (Arty A7-100T, QSPI Pmod on JB, 52.63 MHz unless stated; run dirs on the sandbox ~/regr/fpga-arty/a1/)
 Scripts: `scripts/board/` (s1.sh = Set 1 vs golden, set2run.sh, loop.sh = repeat, vjob2.sh + chain_builds.sh = Vivado variants, vguard.sh = RAM guard).

@@ -13,7 +13,8 @@
 module arty_top #(
     parameter real CLK_DIVIDE = 19.0,
     parameter FORCE_RDLATE   = 0,    // test only: 1 ORs 1 into ui_in[0] (qspi_rd_late), as SW0 does
-    parameter FORCE_NOSTREAM = 0     // test only: 1 ORs 1 into ui_in[2] (no flash streaming), as SW1 does
+    parameter FORCE_NOSTREAM = 0,    // test only: 1 ORs 1 into ui_in[2] (no flash streaming), as SW1 does
+    parameter IN_DELAY       = 0     // test only: JB data inputs into the SoC pass through this many clk register stages (0..3), a longer round trip
 ) (
     input  wire       CLK100MHZ,
     input  wire       ck_rst,          // RESET button, active low
@@ -33,6 +34,7 @@ module arty_top #(
     wire [735:0] stat;
     reg         rst_n_r = 1'b0;
     wire [7:0] uio_in, uio_out, uio_oe, uo_out;
+    wire [7:0] uio_soc_in;
     // ---- flash bridge
     wire       own, br_tx;
     wire [7:0] br_o, br_oe;
@@ -83,7 +85,7 @@ module arty_top #(
     // ---- the wrapper
     wire [7:0] ui_in = {ja[7:4], ja[3] & uart_txd_in, ja[2] | sw[1] | FORCE_NOSTREAM[0], ja[1], ja[0] | sw[0] | FORCE_RDLATE[0]};
     tt_um_alfadelta10010_alphaone_soc soc (
-        .ui_in(ui_in), .uo_out(uo_out), .uio_in(uio_in), .uio_out(uio_out), .uio_oe(uio_oe),
+        .ui_in(ui_in), .uo_out(uo_out), .uio_in(uio_soc_in), .uio_out(uio_out), .uio_oe(uio_oe),
         .ena(1'b1), .clk(clk), .rst_n(rst_n_r));
 
     // ---- JB: the SoC's uio, or the bridge's SPI master while it holds the bus
@@ -92,6 +94,10 @@ module arty_top #(
         assign jb[i] = own ? (br_oe[i] ? br_o[i] : 1'bz) : (uio_oe[i] ? uio_out[i] : 1'bz);
     end endgenerate
     assign uio_in = jb;
+    // test-only IN_DELAY: IN_DELAY clk register stages between the JB pins and the SoC's uio_in (the bridge and the monitor see the pins)
+    reg [7:0] in_d1 = 0, in_d2 = 0, in_d3 = 0;
+    always @(posedge clk) begin in_d1 <= uio_in; in_d2 <= in_d1; in_d3 <= in_d2; end
+    assign uio_soc_in = IN_DELAY == 0 ? uio_in : IN_DELAY == 1 ? in_d1 : IN_DELAY == 2 ? in_d2 : in_d3;
 
     assign jc = uo_out;
     assign uart_rxd_out = uo_out[4] & br_tx;
