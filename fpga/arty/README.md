@@ -87,3 +87,37 @@ record is correct (words 17 01 01 60 / 13 01 01 00 / 97 02 00 60), the SoC's cap
 min pad to flop path is 2.1 ns, so the next nibble arrives at T + about 7 ns, before the late sample at 2T: `FORCE_RDLATE=1` cannot rescue it (the bounded
 rd_late=1 build does not boot either). With the pad paths bounded (`arty_io.xdc`, set_max_delay -datapath_only 6.5 ns in, 15 ns out)
 every placement tried boots. IOB packing is impossible (pad nets drive several flops and logic).
+
+### Strap variants, frequency and round-trip tests (all IO_CONSTR=1 builds, 11-28)
+| bitstream (tree) | options | Set 1 cfg0-3 | DDR_CAP mask (sim 0x3, cap 1) |
+|---|---|---|---|
+| fA (c6fe075) | none, 52.63 MHz | ALL PASS x4, 0 non-INFO diff; cfg3 x25: 25/25 | 0x6, cap 2 |
+| fNS | FORCE_NOSTREAM=1 | ALL PASS x4, 0 non-INFO diff; banner straps 00000000 -> 00000002 | 0x6, cap 2 |
+| fRL, fBOTH | FORCE_RDLATE=1 (alone, with NOSTREAM) | no boot (stall after word 3, sck_rises 96 / 136): rd_late's late sample (3 clocks) needs a round trip > 1 clock; here it is about 7-18 ns | n/a |
+| f50 | 50 MHz (fw div 27, 115,740 baud) | ALL PASS x4, 0 non-INFO diff | 0x6, cap 2 |
+| f40 | 40 MHz (fw div 22, 113,636 baud) | ALL PASS x4, 0 non-INFO diff | 0x2, cap 1 |
+| f31 | 31.25 MHz (fw div 17, 114,890 baud) | ALL PASS x4, 0 non-INFO diff | 0x3, cap 1 (= sim) |
+| e1_rl0 | IN_DELAY=1 | cfg1, cfg3 ALL PASS | 0xc, cap 3 |
+| e1_rl1 | IN_DELAY=1, FORCE_RDLATE=1 | cfg1, cfg3 ALL PASS (straps 00000001) | 0xc, cap 3 |
+| e2_rl0 | IN_DELAY=2 | **no boot** (sck_rises 88) | n/a |
+| e2_rl1 | IN_DELAY=2, FORCE_RDLATE=1 | **ALL PASS x4**, 0 non-INFO diff | 0x30, cap 5 |
+FORCE_RDLATE=1 at 31.25 MHz was not built: the late sample needs rt_min > 1 clock (32 ns there), and rt_min is about 7 ns.
+The IN_DELAY pair proves the rd_late RTL path on hardware: at the same added round trip (two clk stages) rd_late=0 fails and rd_late=1 passes.
+
+### Bitstream md5 (first 12 hex; sandbox ~/regr/fpga-arty/a1/bits/<name>.bit; WNS/WHS at the build's clock)
+| name | tree | options | md5 | WNS / WHS ns |
+|---|---|---|---|---|
+| baseline_961b09c | 961b09c, no IO xdc | monitor build, boots | 684ac881fa3f | WNS 4.263 / WHS 0.063 |
+| fail_rl1b | 45b6471, no IO xdc | RD_LATE=1, does not boot | 7083a458c828 | 4.441 / 0.063 |
+| good_base2 | 45b6471, no IO xdc | none (boots) | dfb15636cbfd | 4.263 / 0.063 |
+| pIO3 | 45b6471 + arty_io.xdc | none | 48d671e67432 | 0.994 / 0.054 |
+| pIO3_exp | same, Explore | none | 987cbb9a62d3 | 1.026 / 0.080 |
+| pIO3_rl1 | same | FORCE_RDLATE=1 (no boot) | 48903abac686 | 1.367 / 0.037 |
+| fA, fB, fC | c6fe075 + arty_io.xdc | none (Default / Explore / SpreadLogic_high place directives: same result) | 5559d5429f01, c6218bbbb6af, 6cd962c6dbdb | 0.937 / 0.069 |
+| fRL | c6fe075 | FORCE_RDLATE=1 | f6fdc1e15468 | 0.927 / 0.029 |
+| fNS | c6fe075 | FORCE_NOSTREAM=1 | f92d97ea7169 | 1.169 / 0.060 |
+| fBOTH | c6fe075 | both | b50a4267a662 | 0.744 / 0.055 |
+| f50 / f40 / f31 | c6fe075 | F_MHZ 50 / 40 / 31.25 | 34f4e9d2698f / bbe94c10c3ee / 9818e6dce986 | 1.007 / 0.022; 1.036 / 0.043; 0.350 / 0.036 |
+| e1_rl0 / e1_rl1 | e2291a7 | IN_DELAY=1, RDLATE 0 / 1 | ce36456e42e0 / d3b99520f679 | 1.502 / 0.032; 0.891 / 0.036 |
+| e2_rl0 / e2_rl1 | e2291a7 | IN_DELAY=2, RDLATE 0 / 1 | ca1fb4d52b69 / 665d74d775b1 | 0.842 / 0.072; 1.187 / 0.024 |
+Set 2 (fA): see above. Not done: the zero-delay funcsim of the failing netlist (xsim cannot link on the sandbox, no -lm; the Icarus gate-level run never left reset).
