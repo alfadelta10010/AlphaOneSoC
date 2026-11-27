@@ -8,5 +8,11 @@ set clk_main [get_clocks -of_objects [get_pins clkgen/bufg/O]]
 set_property IOB TRUE [get_ports {jb[*]}]
 set_input_delay  -clock $clk_main -max 13.0 [get_ports {jb[*]}]
 set_input_delay  -clock $clk_main -min  4.5 [get_ports {jb[*]}]
+## qspi_ctrl's DDR path captures io_in on negedge clk (cap_n) and drives nib_n from negedge flops, and the flash launches DDR data
+## on both SCK edges: the falling-edge groups
+set_input_delay  -clock $clk_main -clock_fall -max 13.0 -add_delay [get_ports {jb[*]}]
+set_input_delay  -clock $clk_main -clock_fall -min  4.5 -add_delay [get_ports {jb[*]}]
 set_output_delay -clock $clk_main -max  3.0 [get_ports {jb[*]}]
 set_output_delay -clock $clk_main -min -1.0 [get_ports {jb[*]}]
+set_output_delay -clock $clk_main -clock_fall -max  3.0 -add_delay [get_ports {jb[*]}]
+set_output_delay -clock $clk_main -clock_fall -min -1.0 -add_delay [get_ports {jb[*]}]
