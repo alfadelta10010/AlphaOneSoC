@@ -160,7 +160,7 @@ module flash_bridge #(
                     end
                 end
             end
-            S_STAT: if (!push && !(f_wr[1:0] + 1'b1 == f_rd[1:0] && f_wr[2] != f_rd[2])) begin
+            S_STAT: if (!push && (f_wr - f_rd) < 3'd3) begin
                 push <= 1'b1; push_d <= stat[8*sidx +: 8]; sidx <= sidx + 1'b1;
                 if (sidx == 4'd7) st <= S_CMD;
             end
