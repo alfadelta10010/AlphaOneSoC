@@ -26,7 +26,8 @@ module flash_bridge #(
     output reg        own,          // 1 = bridge owns the flash bus, SoC held in reset
     output wire [7:0] uio_o,
     output wire [7:0] uio_oe,
-    input  wire       miso
+    input  wire       miso,
+    input  wire [63:0] stat          // debug counters of the SoC run, sent by 'S'
 );
     localparam integer BR_DIV = (CLK_HZ + BAUD / 2) / BAUD;
     localparam [47:0] MAGIC = 48'hA55A_4152_5459;
@@ -96,7 +97,7 @@ module flash_bridge #(
 
     // ---- command engine
     localparam S_IDLE = 0, S_CMD = 1, S_LH = 2, S_LL = 3, S_CSLO = 4, S_BYTE = 5, S_SHIFT = 6, S_CSHI = 7,
-               S_EXIT = 8, S_ENT = 9;
+               S_EXIT = 8, S_ENT = 9, S_STAT = 10;
     reg [3:0]  st;
     reg [47:0] mseq;                  // last 6 bytes received while idle
     reg [15:0] n;
@@ -105,6 +106,7 @@ module flash_bridge #(
     reg        ph;
     reg [5:0]  dly;
     reg        cs_n, sck, mosi, drive, miso_s;
+    reg [3:0]  sidx;
     always @(posedge clk) miso_s <= miso;
 
     always @(posedge clk or negedge rst_n) begin
@@ -128,6 +130,7 @@ module flash_bridge #(
             S_CMD: if (rx_vld) begin
                 case (rx_dat)
                     8'h54: st <= S_LH;                                            // 'T'
+                    8'h53: begin sidx <= 0; st <= S_STAT; end                      // 'S': 8 status bytes
                     8'h58: begin push <= 1'b1; push_d <= 8'h78; st <= S_EXIT; end // 'X'
                     default: begin push <= 1'b1; push_d <= 8'h3F; end
                 endcase
@@ -156,6 +159,10 @@ module flash_bridge #(
                         bitn <= bitn + 1'b1; sh_o <= {sh_o[6:0], 1'b0}; mosi <= sh_o[6];
                     end
                 end
+            end
+            S_STAT: if (!push && !(f_wr[1:0] + 1'b1 == f_rd[1:0] && f_wr[2] != f_rd[2])) begin
+                push <= 1'b1; push_d <= stat[8*sidx +: 8]; sidx <= sidx + 1'b1;
+                if (sidx == 4'd7) st <= S_CMD;
             end
             S_CSHI: if (dly != 0) dly <= dly - 1'b1; else begin cs_n <= 1'b1; st <= S_CMD; end
             S_EXIT: if (tx_idle && !push) begin drive <= 1'b0; own <= 1'b0; mseq <= 0; st <= S_IDLE; end

@@ -28,18 +28,36 @@ module arty_top #(
     wire clk, locked;
     arty_clk #(.CLK_DIVIDE(CLK_DIVIDE)) clkgen (.clk_in(CLK100MHZ), .clk_out(clk), .locked(locked));
 
+    wire [63:0] stat;
+    reg         rst_n_r = 1'b0;
+    wire [7:0] uio_in, uio_out, uio_oe, uo_out;
     // ---- flash bridge
     wire       own, br_tx;
     wire [7:0] br_o, br_oe;
-    wire [7:0] uio_in, uio_out, uio_oe, uo_out;
     flash_bridge #(.CLK_HZ(CLK_HZ)) bridge (
         .clk(clk), .rst_n(ck_rst & locked), .rx(uart_txd_in), .tx(br_tx), .own(own),
-        .uio_o(br_o), .uio_oe(br_oe), .miso(uio_in[2]));
+        .uio_o(br_o), .uio_oe(br_oe), .miso(uio_in[2]), .stat(stat));
+
+    // ---- passive run monitor (debug aid for the bridge's 'S' command): counters since the SoC's last reset release
+    reg [23:0] sck_n = 0; reg [7:0] cs0_n = 0, cs1_n = 0, cs2_n = 0, tx_n = 0, rel_n = 0;
+    reg sck_q = 0, cs0_q = 1, cs1_q = 1, cs2_q = 1, tx_q = 1, rn_q = 0;
+    assign stat = {rel_n, tx_n, cs2_n, cs1_n, cs0_n, sck_n};
+    always @(posedge clk) begin
+        sck_q <= uio_out[3] & uio_oe[3]; cs0_q <= uio_out[0] | ~uio_oe[0]; cs1_q <= uio_out[6] | ~uio_oe[6];
+        cs2_q <= uio_out[7] | ~uio_oe[7]; tx_q <= uo_out[4]; rn_q <= rst_n_r;
+        if (rst_n_r && !rn_q) begin sck_n <= 0; cs0_n <= 0; cs1_n <= 0; cs2_n <= 0; tx_n <= 0; rel_n <= rel_n + 1'b1; end
+        else if (rst_n_r) begin
+            if (uio_out[3] & uio_oe[3] & ~sck_q && sck_n != 24'hFFFFFF) sck_n <= sck_n + 1'b1;
+            if (~(uio_out[0] | ~uio_oe[0]) & cs0_q && cs0_n != 8'hFF) cs0_n <= cs0_n + 1'b1;
+            if (~(uio_out[6] | ~uio_oe[6]) & cs1_q && cs1_n != 8'hFF) cs1_n <= cs1_n + 1'b1;
+            if (~(uio_out[7] | ~uio_oe[7]) & cs2_q && cs2_n != 8'hFF) cs2_n <= cs2_n + 1'b1;
+            if (~uo_out[4] & tx_q && tx_n != 8'hFF) tx_n <= tx_n + 1'b1;
+        end
+    end
 
     // ---- reset: asynchronous assert, released 65536 clocks after ck_rst, lock and ~own allow it
     wire        rst_async_n = ck_rst & locked & ~own;
     reg  [15:0] rst_cnt = 16'd0;
-    reg         rst_n_r = 1'b0;
     always @(posedge clk or negedge rst_async_n) begin
         if (!rst_async_n) begin rst_cnt <= 16'd0; rst_n_r <= 1'b0; end
         else if (&rst_cnt) rst_n_r <= 1'b1;
