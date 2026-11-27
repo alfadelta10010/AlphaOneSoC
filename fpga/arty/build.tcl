@@ -29,6 +29,12 @@ phys_opt_design
 route_design
 phys_opt_design
 report_timing_summary -file $out/timing.rpt
+write_checkpoint -force $out/post_route.dcp
+check_timing -verbose -file $out/check_timing.rpt
+report_clocks -file $out/clocks.rpt
+report_clock_interaction -file $out/clock_interaction.rpt
+report_methodology -file $out/methodology.rpt
+report_cdc -file $out/cdc.rpt
 report_timing -from [get_ports {jb[*]}] -max_paths 8 -delay_type min_max -file $out/timing_from_jb.rpt
 report_timing -to [get_ports {jb[*]}] -max_paths 8 -delay_type min_max -file $out/timing_to_jb.rpt
 report_utilization -hierarchical -file $out/util.rpt
