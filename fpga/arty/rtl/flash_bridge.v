@@ -27,7 +27,7 @@ module flash_bridge #(
     output wire [7:0] uio_o,
     output wire [7:0] uio_oe,
     input  wire       miso,
-    input  wire [63:0] stat          // debug counters of the SoC run, sent by 'S'
+    input  wire [95:0] stat          // debug counters of the SoC run, sent by 'S'
 );
     localparam integer BR_DIV = (CLK_HZ + BAUD / 2) / BAUD;
     localparam [47:0] MAGIC = 48'hA55A_4152_5459;
@@ -130,7 +130,7 @@ module flash_bridge #(
             S_CMD: if (rx_vld) begin
                 case (rx_dat)
                     8'h54: st <= S_LH;                                            // 'T'
-                    8'h53: begin sidx <= 0; st <= S_STAT; end                      // 'S': 8 status bytes
+                    8'h53: begin sidx <= 0; st <= S_STAT; end                      // 'S': 12 status bytes
                     8'h58: begin push <= 1'b1; push_d <= 8'h78; st <= S_EXIT; end // 'X'
                     default: begin push <= 1'b1; push_d <= 8'h3F; end
                 endcase
@@ -162,7 +162,7 @@ module flash_bridge #(
             end
             S_STAT: if (!push && (f_wr - f_rd) < 3'd3) begin
                 push <= 1'b1; push_d <= stat[8*sidx +: 8]; sidx <= sidx + 1'b1;
-                if (sidx == 4'd7) st <= S_CMD;
+                if (sidx == 4'd11) st <= S_CMD;
             end
             S_CSHI: if (dly != 0) dly <= dly - 1'b1; else begin cs_n <= 1'b1; st <= S_CMD; end
             S_EXIT: if (tx_idle && !push) begin drive <= 1'b0; own <= 1'b0; mseq <= 0; st <= S_IDLE; end

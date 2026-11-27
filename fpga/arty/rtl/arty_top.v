@@ -29,7 +29,7 @@ module arty_top #(
     wire clk, locked;
     arty_clk #(.CLK_DIVIDE(CLK_DIVIDE)) clkgen (.clk_in(CLK100MHZ), .clk_out(clk), .locked(locked));
 
-    wire [63:0] stat;
+    wire [95:0] stat;
     reg         rst_n_r = 1'b0;
     wire [7:0] uio_in, uio_out, uio_oe, uo_out;
     // ---- flash bridge
@@ -42,7 +42,9 @@ module arty_top #(
     // ---- passive run monitor (debug aid for the bridge's 'S' command): counters since the SoC's last reset release
     reg [23:0] sck_n = 0; reg [7:0] cs0_n = 0, cs1_n = 0, cs2_n = 0, tx_n = 0, rel_n = 0;
     reg sck_q = 0, cs0_q = 1, cs1_q = 1, cs2_q = 1, tx_q = 1, rn_q = 0;
-    assign stat = {rel_n, tx_n, cs2_n, cs1_n, cs0_n, sck_n};
+    reg [7:0] s_out = 0, s_oe = 0, s_in = 0, s_uo = 0;       // the pins in the last clock the SoC ran
+    always @(posedge clk) if (rst_n_r) begin s_out <= uio_out; s_oe <= uio_oe; s_in <= uio_in; s_uo <= uo_out; end
+    assign stat = {s_uo, s_in, s_oe, s_out, rel_n, tx_n, cs2_n, cs1_n, cs0_n, sck_n};
     always @(posedge clk) begin
         sck_q <= uio_out[3] & uio_oe[3]; cs0_q <= uio_out[0] | ~uio_oe[0]; cs1_q <= uio_out[6] | ~uio_oe[6];
         cs2_q <= uio_out[7] | ~uio_oe[7]; tx_q <= uo_out[4]; rn_q <= rst_n_r;
