@@ -35,7 +35,7 @@ report_clocks -file $out/clocks.rpt
 report_clock_interaction -file $out/clock_interaction.rpt
 report_methodology -file $out/methodology.rpt
 report_cdc -file $out/cdc.rpt
-report_timing -from [get_ports {jb[*]}] -to [all_registers] -max_paths 20 -unique_pins -delay_type min_max -file $out/timing_from_jb.rpt
+report_timing -from [get_ports {jb[*]}] -to [get_cells -hier -filter {NAME =~ soc/* && IS_SEQUENTIAL}] -max_paths 20 -unique_pins -delay_type min_max -file $out/timing_from_jb.rpt
 report_timing -from [all_registers] -to [get_ports {jb[*]}] -max_paths 20 -unique_pins -delay_type min_max -file $out/timing_to_jb.rpt
 report_utilization -hierarchical -file $out/util.rpt
 report_drc -file $out/drc.rpt
