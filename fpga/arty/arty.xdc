@@ -1,5 +1,5 @@
 ## AlphaOne SoC on the Arty A7 (arty_top.v). Pins from Digilent's Arty-A7 master XDC, as in LISA's port;
-## JB and JC are swapped against LISA's: JB = uio (the TT QSPI Pmod), JC = uo_out.
+## Against LISA's port the PORTS and the pins both moved: JB (E15..J15) = uio (the TT QSPI Pmod), JC (U12..U13) = uo_out. tools/check_xdc.py checks this.
 
 ## 100 MHz oscillator. Vivado derives the MMCM's clock; nothing else is constrained inside the SoC.
 set_property -dict { PACKAGE_PIN E3    IOSTANDARD LVCMOS33 } [get_ports { CLK100MHZ }];
@@ -32,27 +32,27 @@ set_property -dict { PACKAGE_PIN K16   IOSTANDARD LVCMOS33 } [get_ports { ja[7] 
 set_property PULLDOWN true [get_ports { ja[0] ja[1] ja[2] ja[4] ja[5] ja[6] ja[7] }];
 set_property PULLUP   true [get_ports { ja[3] }];
 
-## Pmod JB: uio (the QSPI Pmod: pins 1-4 = uio[0..3], 7-10 = uio[4..7]); LISA's JC pin numbers
-set_property -dict { PACKAGE_PIN U12   IOSTANDARD LVCMOS33 } [get_ports { jb[0] }];
-set_property -dict { PACKAGE_PIN V12   IOSTANDARD LVCMOS33 } [get_ports { jb[1] }];
-set_property -dict { PACKAGE_PIN V10   IOSTANDARD LVCMOS33 } [get_ports { jb[2] }];
-set_property -dict { PACKAGE_PIN V11   IOSTANDARD LVCMOS33 } [get_ports { jb[3] }];
-set_property -dict { PACKAGE_PIN U14   IOSTANDARD LVCMOS33 } [get_ports { jb[4] }];
-set_property -dict { PACKAGE_PIN V14   IOSTANDARD LVCMOS33 } [get_ports { jb[5] }];
-set_property -dict { PACKAGE_PIN T13   IOSTANDARD LVCMOS33 } [get_ports { jb[6] }];
-set_property -dict { PACKAGE_PIN U13   IOSTANDARD LVCMOS33 } [get_ports { jb[7] }];
+## Pmod JB (physical JB = E15 E16 D15 C15 J17 J18 K15 J15): uio, the QSPI Pmod: pins 1-4 = uio[0..3], 7-10 = uio[4..7]
+set_property -dict { PACKAGE_PIN E15   IOSTANDARD LVCMOS33 } [get_ports { jb[0] }];
+set_property -dict { PACKAGE_PIN E16   IOSTANDARD LVCMOS33 } [get_ports { jb[1] }];
+set_property -dict { PACKAGE_PIN D15   IOSTANDARD LVCMOS33 } [get_ports { jb[2] }];
+set_property -dict { PACKAGE_PIN C15   IOSTANDARD LVCMOS33 } [get_ports { jb[3] }];
+set_property -dict { PACKAGE_PIN J17   IOSTANDARD LVCMOS33 } [get_ports { jb[4] }];
+set_property -dict { PACKAGE_PIN J18   IOSTANDARD LVCMOS33 } [get_ports { jb[5] }];
+set_property -dict { PACKAGE_PIN K15   IOSTANDARD LVCMOS33 } [get_ports { jb[6] }];
+set_property -dict { PACKAGE_PIN J15   IOSTANDARD LVCMOS33 } [get_ports { jb[7] }];
 ## uio[4..7] idle high (flash WP#/HOLD#, PSRAM selects) before the SoC drives them
 set_property PULLUP true [get_ports { jb[4] jb[5] jb[6] jb[7] }];
 
-## Pmod JC: uo_out; LISA's JB pin numbers
-set_property -dict { PACKAGE_PIN E15   IOSTANDARD LVCMOS33 } [get_ports { jc[0] }];
-set_property -dict { PACKAGE_PIN E16   IOSTANDARD LVCMOS33 } [get_ports { jc[1] }];
-set_property -dict { PACKAGE_PIN D15   IOSTANDARD LVCMOS33 } [get_ports { jc[2] }];
-set_property -dict { PACKAGE_PIN C15   IOSTANDARD LVCMOS33 } [get_ports { jc[3] }];
-set_property -dict { PACKAGE_PIN J17   IOSTANDARD LVCMOS33 } [get_ports { jc[4] }];
-set_property -dict { PACKAGE_PIN J18   IOSTANDARD LVCMOS33 } [get_ports { jc[5] }];
-set_property -dict { PACKAGE_PIN K15   IOSTANDARD LVCMOS33 } [get_ports { jc[6] }];
-set_property -dict { PACKAGE_PIN J15   IOSTANDARD LVCMOS33 } [get_ports { jc[7] }];
+## Pmod JC (physical JC = U12 V12 V10 V11 U14 V14 T13 U13): uo_out
+set_property -dict { PACKAGE_PIN U12   IOSTANDARD LVCMOS33 } [get_ports { jc[0] }];
+set_property -dict { PACKAGE_PIN V12   IOSTANDARD LVCMOS33 } [get_ports { jc[1] }];
+set_property -dict { PACKAGE_PIN V10   IOSTANDARD LVCMOS33 } [get_ports { jc[2] }];
+set_property -dict { PACKAGE_PIN V11   IOSTANDARD LVCMOS33 } [get_ports { jc[3] }];
+set_property -dict { PACKAGE_PIN U14   IOSTANDARD LVCMOS33 } [get_ports { jc[4] }];
+set_property -dict { PACKAGE_PIN V14   IOSTANDARD LVCMOS33 } [get_ports { jc[5] }];
+set_property -dict { PACKAGE_PIN T13   IOSTANDARD LVCMOS33 } [get_ports { jc[6] }];
+set_property -dict { PACKAGE_PIN U13   IOSTANDARD LVCMOS33 } [get_ports { jc[7] }];
 
 ## USB-UART (FTDI): uart_txd_in is the host's transmit
 set_property -dict { PACKAGE_PIN D10   IOSTANDARD LVCMOS33 } [get_ports { uart_rxd_out }];
