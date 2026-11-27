@@ -1,0 +1,36 @@
+# Vivado non-project flow for arty_top. Run on the sandbox through ~/regr/slot.sh --big:
+#   vivado -mode batch -nojournal -log build/vivado.log -source build.tcl -tclargs <part> <clk divide> [pindir]
+# part default xc7a100tcsg324-1 (100T) or xc7a35ticsg324-1L; clk divide 19 = 52.63 MHz (default), 20 = 50, 25 = 40, 32 = 31.25.
+# RTL: pin src/ (from `git archive $PIN src` in build/pin, checked by `make manifest`) minus src/rf_top.v, plus rtl/.
+set_param general.maxThreads 2
+set part [expr {$argc > 0 ? [lindex $argv 0] : "xc7a100tcsg324-1"}]
+set div  [expr {$argc > 1 ? [lindex $argv 1] : 19.0}]
+set here [file dirname [file normalize [info script]]]
+set pin  [expr {$argc > 2 ? [lindex $argv 2] : "$here/build/pin"}]
+set out  $here/build
+file mkdir $out
+
+set fh [open $here/srclist.txt]
+foreach l [split [read $fh] "\n"] {
+    if {$l ne "" && [string index $l 0] ne "#"} { read_verilog -sv $pin/$l }
+}
+close $fh
+read_verilog -sv [list $here/rtl/arty_clk.v $here/rtl/flash_bridge.v $here/rtl/rf_top_fpga.v $here/rtl/arty_top.v]
+read_xdc $here/arty.xdc
+
+synth_design -top arty_top -part $part -generic CLK_DIVIDE=$div
+report_utilization -file $out/util_synth.rpt
+opt_design
+place_design
+phys_opt_design
+route_design
+phys_opt_design
+report_timing_summary -file $out/timing.rpt
+report_utilization -hierarchical -file $out/util.rpt
+report_drc -file $out/drc.rpt
+write_bitstream -force $out/arty.bit
+
+set setup [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -setup]]
+set hold  [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -hold]]
+puts "arty: part $part clk_divide $div: WNS $setup ns, WHS $hold ns, bitstream $out/arty.bit"
+report_utilization
