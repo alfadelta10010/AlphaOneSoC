@@ -19,15 +19,18 @@ foreach l [split [read $fh] "\n"] {
 close $fh
 read_verilog -sv [list $here/rtl/arty_clk.v $here/rtl/flash_bridge.v $here/rtl/rf_top_fpga.v $here/rtl/arty_top.v]
 read_xdc $here/arty.xdc
+if {[info exists ::env(IO_CONSTR)] && $::env(IO_CONSTR) == 1} { read_xdc $here/arty_io.xdc }
 
 synth_design -top arty_top -part $part -generic CLK_DIVIDE=$div -generic FORCE_RDLATE=$rdl -generic FORCE_NOSTREAM=$nst
 report_utilization -file $out/util_synth.rpt
 opt_design
-place_design
+if {[info exists ::env(PLACE_DIR)] && $::env(PLACE_DIR) ne ""} { place_design -directive $::env(PLACE_DIR) } else { place_design }
 phys_opt_design
 route_design
 phys_opt_design
 report_timing_summary -file $out/timing.rpt
+report_timing -from [get_ports {jb[*]}] -max_paths 8 -delay_type min_max -file $out/timing_from_jb.rpt
+report_timing -to [get_ports {jb[*]}] -max_paths 8 -delay_type min_max -file $out/timing_to_jb.rpt
 report_utilization -hierarchical -file $out/util.rpt
 report_drc -file $out/drc.rpt
 set setup [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -setup]]
