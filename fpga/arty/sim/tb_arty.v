@@ -36,6 +36,7 @@ module tb_arty;
     // (scripts/run_vl_rand.sh) the pins glitch before the first reset edge, which the ASIC does too and which the
     // model's SCK-before-CS check would flag. Pins are hi-Z/high to the model until then.
     reg armed = 1'b0;
+    wire uart_tx_m = armed ? uart_tx : 1'b1;     // power-up glitches of random-init flops before the first reset are not UART traffic
     wire [2:0] cs_pin_raw = {uio[7] === 1'bz ? 1'b1 : uio[7], uio[6] === 1'bz ? 1'b1 : uio[6], uio[0] === 1'bz ? 1'b1 : uio[0]};
     wire [2:0] cs_pin = armed ? cs_pin_raw : 3'b111;
     wire [7:0] oe = dut.uio_oe;
@@ -53,7 +54,7 @@ module tb_arty;
         .host_sck(uio[3]), .host_cs_n(cs_pin), .host_ctl_oe(armed & oe[3]),
         .host_io(host_io), .host_oe(&sd_oe), .dev_io(pmod_io), .dev_oe(pmod_oe));
 
-    rp2350_uart_model #(.BIT_NS(16.0 * DIV * TCLK)) rp (.tx(uart_tx), .rx(uart_rx), .cts_n(1'b0));
+    rp2350_uart_model #(.BIT_NS(16.0 * DIV * TCLK)) rp (.tx(uart_tx_m), .rx(uart_rx), .cts_n(1'b0));
 
     // reset: the button (ck_rst) low for 8 clocks, then the 65536-clock stretch; the Pmod model is armed 2 clocks after
     initial begin
