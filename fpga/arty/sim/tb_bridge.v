@@ -127,7 +127,7 @@ module tb_bridge;
         if (jb[7:4] !== 4'b1111) begin errs = errs + 1; $display("FAIL WP/HOLD/CS1/CS2 not high: %b", jb); end
         // unknown command
         send_byte("Z"); expect_n(1, "unknown"); chk_resp("unknown ?", "?");
-        send_byte("S"); expect_n(12, "status"); rx_rd = rx_rd + 12;      // the run monitor
+        send_byte("S"); expect_n(92, "status"); rx_rd = rx_rd + 92;      // the run monitor
         $display("step jedec");
         txn(4); send_byte(8'h9F); send_byte(0); send_byte(0); send_byte(0); expect_n(4, "jedec");
         rx_rd = rx_rd + 1; chk_resp("jedec ef", 8'hEF); chk_resp("jedec 70", 8'h70); chk_resp("jedec 18", 8'h18);

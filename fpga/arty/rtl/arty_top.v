@@ -29,7 +29,7 @@ module arty_top #(
     wire clk, locked;
     arty_clk #(.CLK_DIVIDE(CLK_DIVIDE)) clkgen (.clk_in(CLK100MHZ), .clk_out(clk), .locked(locked));
 
-    wire [95:0] stat;
+    wire [735:0] stat;
     reg         rst_n_r = 1'b0;
     wire [7:0] uio_in, uio_out, uio_oe, uo_out;
     // ---- flash bridge
@@ -44,7 +44,19 @@ module arty_top #(
     reg sck_q = 0, cs0_q = 1, cs1_q = 1, cs2_q = 1, tx_q = 1, rn_q = 0;
     reg [7:0] s_out = 0, s_oe = 0, s_in = 0, s_uo = 0;       // the pins in the last clock the SoC ran
     always @(posedge clk) if (rst_n_r) begin s_out <= uio_out; s_oe <= uio_oe; s_in <= uio_in; s_uo <= uo_out; end
-    assign stat = {s_uo, s_in, s_oe, s_out, rel_n, tx_n, cs2_n, cs1_n, cs0_n, sck_n};
+    // the first 128 clocks of the 4th flash chip select (the first instruction read): {SCK, SD3, SD2, SD1, SD0} per clock
+    reg [639:0] trace = 0; reg [7:0] tr_n = 8'hFF; reg tr_arm = 1;
+    always @(posedge clk) begin
+        if (rst_n_r && !rn_q) begin tr_n <= 8'hFF; tr_arm <= 1; end
+        else if (rst_n_r) begin
+            if (tr_arm && cs0_n == 8'd3 && ~(uio_out[0] | ~uio_oe[0]) & cs0_q) begin tr_arm <= 0; tr_n <= 0; end
+            else if (tr_n < 8'd128) begin
+                trace[tr_n*5 +: 5] <= {uio_out[3] & uio_oe[3], uio_in[5], uio_in[4], uio_in[2], uio_in[1]};
+                tr_n <= tr_n + 1'b1;
+            end
+        end
+    end
+    assign stat = {trace, s_uo, s_in, s_oe, s_out, rel_n, tx_n, cs2_n, cs1_n, cs0_n, sck_n};
     always @(posedge clk) begin
         sck_q <= uio_out[3] & uio_oe[3]; cs0_q <= uio_out[0] | ~uio_oe[0]; cs1_q <= uio_out[6] | ~uio_oe[6];
         cs2_q <= uio_out[7] | ~uio_oe[7]; tx_q <= uo_out[4]; rn_q <= rst_n_r;

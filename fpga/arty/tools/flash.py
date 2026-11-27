@@ -92,9 +92,11 @@ def main():
     for c in (b"\xff", b"\x66", b"\x99"):          # leave continuous-read mode, reset the flash
         txn(port, c)
     if a.status:
-        port.write(b"S"); d = port.read(12)
+        port.write(b"S"); d = port.read(92)
         print("run monitor: sck_rises=%d cs0_falls=%d cs1_falls=%d cs2_falls=%d uart_tx_start_edges=%d releases=%d last pins: uio_out=%02x uio_oe=%02x uio_in=%02x uo_out=%02x" % (
             int.from_bytes(d[0:3], "little"), d[3], d[4], d[5], d[6], d[7], d[8], d[9], d[10], d[11]))
+        tr = int.from_bytes(d[12:92], "little"); n = 128
+        print("first-read trace (sck sd3..sd0 per clock): " + " ".join("%02x" % ((tr >> (5 * i)) & 31) for i in range(n)))
         port.write(b"X"); port.read(1); port.close(); return
     jid = txn(port, b"\x9f\x00\x00\x00")[1:]
     print("JEDEC id: " + " ".join("%02x" % x for x in jid))
@@ -132,9 +134,11 @@ def main():
             if a.post_status:                      # same open (no DTR pulse): enter the bridge again and read the monitor
                 port.s.baudrate = a.baud; port.flush(); port.write(MAGIC)
                 if port.wait_for(b"B"):
-                    port.write(b"S"); d = port.read(12)
+                    port.write(b"S"); d = port.read(92)
                     print("run monitor: sck_rises=%d cs0_falls=%d cs1_falls=%d cs2_falls=%d uart_tx_start_edges=%d releases=%d last pins: uio_out=%02x uio_oe=%02x uio_in=%02x uo_out=%02x" % (
                         int.from_bytes(d[0:3], "little"), d[3], d[4], d[5], d[6], d[7], d[8], d[9], d[10], d[11]))
+                    tr = int.from_bytes(d[12:92], "little"); n = 128
+                    print("first-read trace (sck sd3..sd0 per clock): " + " ".join("%02x" % ((tr >> (5 * i)) & 31) for i in range(n)))
                     port.write(b"X"); port.read(1)
                 else: print("no bridge answer after the capture")
             print("capture %s after %.1f s, %d bytes" % ("complete" if done else "TIMEOUT", time.time() - t0, len(buf)))
