@@ -65,3 +65,24 @@ Divisors: MB_DIV=1 is 3.29 Mbaud at 52.63 MHz, which the FTDI cannot receive, so
 `arty_top` parameters `FORCE_RDLATE` (ORs 1 into ui_in[0], the qspi_rd_late strap) and `FORCE_NOSTREAM` (ORs 1 into ui_in[2], no flash
 streaming) stand in for SW0 / SW1 when nobody can flip the switches: `make bit FORCE_RDLATE=1 FORCE_NOSTREAM=1`. Both default 0. The SoC is untouched.
 `F_MHZ` and these two options change the netlist or the clock, so each variant is its own bitstream.
+
+## Board results (Arty A7-100T, QSPI Pmod on JB, 52.63 MHz unless stated; run dirs on the sandbox ~/regr/fpga-arty/a1/)
+Scripts: `scripts/board/` (s1.sh = Set 1 vs golden, set2run.sh, loop.sh = repeat, vjob2.sh + chain_builds.sh = Vivado variants, vguard.sh = RAM guard).
+Bitstreams are built with `IO_CONSTR=1` (arty_io.xdc) unless noted. DDR_CAP mask: sim 0x3 / cap 1; board 0x6 / cap 2 (real pad and cable delay shifts the window by one step).
+
+| bitstream | firmware | result | DDR_CAP mask |
+|---|---|---|---|
+| fA (WNS +0.94, WHS +0.07) | Set 1 cfg0, cfg1, cfg2, cfg3 | ALL PASS x4, 0 non-INFO diff lines vs golden | 0x6, cap 2 |
+| fA | Set 1 cfg3 x25 re-flash/reset | 25/25 ALL PASS, mask 0x6 25/25 | 0x6 |
+| fA | Set 2 cache_ctl, ddr_sweep, clint_decode, pwm_timer, syscon_regs, syscon_wdt, syscon_wdt_split, syscon_reboot, uart_hello | PASS (9/9) | ddr_sweep picks cap 2 |
+| fA | Set 2 syscon_fail | expected FAIL frame (code 0x5A, value 0x1234) = pass | |
+| fA | ddr_flash DDR_PT=1, 2 | PASS | |
+| fA | ddr_flash DDR_PT=0, 3 | outside the board window (mask 0x6): N/A by design (the program runs its own code from flash at that cap) | |
+
+### Boot failure of unconstrained builds (investigated 11-28)
+Builds without arty_io.xdc stalled after the third instruction word on several placements (counters sck_rises=96, CS0 low, SCK low). The pin
+record is correct (words 17 01 01 60 / 13 01 01 00 / 97 02 00 60), the SoC's capture path is not: worst pad to capture flop data path 7.5 ns
+(failing placement) vs 5.9 ns (booting placement), against a 19 ns SDR round trip of SCK OBUFT 3.6 + tCLQV 6 + cable 2 + pad to flop. The
+min pad to flop path is 2.1 ns, so the next nibble arrives at T + about 7 ns, before the late sample at 2T: `FORCE_RDLATE=1` cannot rescue it (the bounded
+rd_late=1 build does not boot either). With the pad paths bounded (`arty_io.xdc`, set_max_delay -datapath_only 6.5 ns in, 15 ns out)
+every placement tried boots. IOB packing is impossible (pad nets drive several flops and logic).
