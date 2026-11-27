@@ -107,12 +107,13 @@ module flash_bridge #(
     reg [5:0]  dly;
     reg        cs_n, sck, mosi, drive, miso_s;
     reg [6:0]  sidx;
+    reg [21:0] rel_dly;            // 'X': keep the SoC in reset 2^21 clocks (40 ms) after the answer so the host can switch to the SoC's baud
     always @(posedge clk) miso_s <= miso;
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             st <= S_IDLE; mseq <= 0; own <= 0; cs_n <= 1; sck <= 0; mosi <= 0; drive <= 0; push <= 0; push_d <= 0;
-            n <= 0; len_h <= 0; sh_o <= 0; sh_i <= 0; bitn <= 0; ph <= 0; dly <= 0;
+            rel_dly <= 0; n <= 0; len_h <= 0; sh_o <= 0; sh_i <= 0; bitn <= 0; ph <= 0; dly <= 0;
         end else begin
             push <= 1'b0;
             case (st)
@@ -165,7 +166,10 @@ module flash_bridge #(
                 if (sidx == 7'd91) st <= S_CMD;
             end
             S_CSHI: if (dly != 0) dly <= dly - 1'b1; else begin cs_n <= 1'b1; st <= S_CMD; end
-            S_EXIT: if (tx_idle && !push) begin drive <= 1'b0; own <= 1'b0; mseq <= 0; st <= S_IDLE; end
+            S_EXIT: if (tx_idle && !push) begin
+                drive <= 1'b0;
+                if (rel_dly[21]) begin own <= 1'b0; mseq <= 0; st <= S_IDLE; rel_dly <= 0; end else rel_dly <= rel_dly + 1'b1;
+            end
             default: st <= S_IDLE;
             endcase
         end

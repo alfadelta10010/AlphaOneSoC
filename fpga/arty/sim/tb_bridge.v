@@ -165,6 +165,7 @@ module tb_bridge;
         end
         $display("step exit");
         send_byte("X"); expect_n(1, "exit"); chk_resp("exit x", "x");
+        wait (dut.own === 1'b0);
         #(20 * 1000);
         if (dut.own !== 1'b0) begin errs = errs + 1; $display("FAIL own still set after X"); end
         if (jb[3] !== 1'bz && dut.soc.uio_oe[3] === 1'b0) begin errs = errs + 1; $display("FAIL bridge still drives SCK"); end
@@ -177,5 +178,5 @@ module tb_bridge;
         if (errs == 0) $display("tb_bridge PASS"); else $display("tb_bridge FAIL errs=%0d", errs);
         $finish;
     end
-    initial begin #(500_000_000); $display("tb_bridge TIMEOUT"); $finish; end
+    initial begin #(900_000_000); $display("tb_bridge TIMEOUT"); $finish; end
 endmodule
