@@ -2,6 +2,7 @@
 """Program the Arty's QSPI Pmod flash over the USB-UART through rtl/flash_bridge.v.
 
   flash.py -p /dev/ttyUSB1 image.bin          erase, program, verify, release the SoC
+  flash.py --status -p ...                     run monitor counters of the last SoC run ('S' command)
   flash.py --id -p ...                         only read the JEDEC id (expects ef 70 18)
   flash.py --sim image.bin                     drive the bridge bench (sim/tb_bridge.v +STDIN) instead of a port
 
@@ -80,6 +81,7 @@ def main():
     ap.add_argument("--soc-baud", type=int, default=113430)
     ap.add_argument("--cap-timeout", type=float, default=60)
     ap.add_argument("--cap-until", default="ALL PASS", help="stop capturing at the first line starting with this (or FAILED)")
+    ap.add_argument("--status", action="store_true", help="enter the bridge, print the run monitor (counters since the SoC's last reset release), release")
     ap.add_argument("--sim", metavar="VVP", help="vvp binary of tb_bridge")
     a = ap.parse_args()
     port = SimPort([a.sim, "+STDIN"]) if a.sim else Port(a.port, a.baud)
@@ -88,6 +90,11 @@ def main():
     if not port.wait_for(b"B"): sys.exit("bridge did not answer B")
     for c in (b"\xff", b"\x66", b"\x99"):          # leave continuous-read mode, reset the flash
         txn(port, c)
+    if a.status:
+        port.write(b"S"); d = port.read(8)
+        print("run monitor: sck_rises=%d cs0_falls=%d cs1_falls=%d cs2_falls=%d uart_tx_start_edges=%d releases=%d" % (
+            int.from_bytes(d[0:3], "little"), d[3], d[4], d[5], d[6], d[7]))
+        port.write(b"X"); port.read(1); port.close(); return
     jid = txn(port, b"\x9f\x00\x00\x00")[1:]
     print("JEDEC id: " + " ".join("%02x" % x for x in jid))
     if jid != bytes([0xEF, 0x70, 0x18]): sys.exit("unexpected JEDEC id (want ef 70 18)")
