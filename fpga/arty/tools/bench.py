@@ -75,6 +75,8 @@ class Link:
         import serial
         self.s = serial.Serial(); self.s.port, self.s.baudrate, self.s.timeout = dev, baud, 3
         self.s.dtr = False; self.s.rts = False; self.s.open()
+        try: self.s.set_low_latency_mode(True)
+        except Exception: pass
     def read(self, n):
         d = self.s.read(n)
         if len(d) != n: raise IOError("timeout: got %d of %d bytes" % (len(d), n))
@@ -91,23 +93,26 @@ class Link:
     def txn(self, data):
         self.s.write(b"T" + bytes([len(data) >> 8, len(data) & 255]) + data); return self.read(len(data))
     def batch(self, ops):
-        """ops: ('w', addr, val) | ('r', addr); returns the read values in order."""
-        out, nr, rd = bytearray(), 0, []
+        """ops: ('w', addr, val) | ('r', addr); returns the read values in order. The bridge has no RX buffer: a read must finish
+        (4 reply bytes) before the next command byte arrives, so every 'r' ends a segment: its writes and the read go out together,
+        the answers are read, then the next segment starts. (Writes alone pipeline: the bridge answers 'w' faster than bytes arrive.)"""
+        res, buf, nw = [], bytearray(), 0
+        def send(need):
+            self.s.write(bytes(buf)); return self.read(need)
         for o in ops:
-            if o[0] == "w": out += b"W" + bytes([o[1]]) + struct.pack("<I", o[2] & 0xFFFFFFFF)
-            else: out += b"R" + bytes([o[1]])
-        res = []
-        for i in range(0, len(ops), 40):
-            chunk = ops[i:i + 40]; buf = bytearray(); need = 0
-            for o in chunk:
-                if o[0] == "w": buf += b"W" + bytes([o[1]]) + struct.pack("<I", o[2] & 0xFFFFFFFF); need += 1
-                else: buf += b"R" + bytes([o[1]]); need += 4
-            self.s.write(bytes(buf)); d = self.read(need); p = 0
-            for o in chunk:
-                if o[0] == "w":
-                    if d[p:p + 1] != b"w": raise IOError("W %02x answered %r" % (o[1], d[p:p + 1]))
-                    p += 1
-                else: res.append(struct.unpack("<I", d[p:p + 4])[0]); p += 4
+            if o[0] == "w":
+                buf += b"W" + bytes([o[1]]) + struct.pack("<I", o[2] & 0xFFFFFFFF); nw += 1
+                if nw == 32:
+                    d = send(nw)
+                    if d != b"w" * nw: raise IOError("W answers %r" % d)
+                    buf, nw = bytearray(), 0
+            else:
+                buf += b"R" + bytes([o[1]]); d = send(nw + 4)
+                if d[:nw] != b"w" * nw: raise IOError("W answers %r" % d[:nw])
+                res.append(struct.unpack("<I", d[nw:nw + 4])[0]); buf, nw = bytearray(), 0
+        if nw:
+            d = send(nw)
+            if d != b"w" * nw: raise IOError("W answers %r" % d)
         return res
     def rd(self, addr): return self.batch([("r", addr)])[0]
 
