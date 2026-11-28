@@ -9,7 +9,13 @@
 ##               - tDVCH setup 2 - cable 1 = 19.6; bound the data path (clk->Q, logic, OBUFT) to 15 ns. The negedge-launched DDR
 ##               nibbles (nib_n) have half a clock: 9.5 + 3.6 - 3 = 10.1 -> bound 10 ns.
 ## The run monitor in arty_top.v (trace_reg, s_*_reg, counters) is debug logic, not the SoC: not timed.
-set_max_delay -datapath_only 6.5 -from [get_ports {jb[*]}] -to [get_cells -hier -filter {IS_SEQUENTIAL && NAME =~ soc/*}]
-set_max_delay -datapath_only 6.5 -from [get_ports {jb[*]}] -to [get_cells -hier -filter {IS_SEQUENTIAL && NAME =~ bridge/*}]
-set_max_delay -datapath_only 10.0 -from [get_cells -hier -filter {IS_SEQUENTIAL && NAME =~ soc/soc/qspi/nib_n_reg*}] -to [get_ports {jb[*]}]
-set_max_delay -datapath_only 15.0 -from [get_cells -hier -filter {IS_SEQUENTIAL && NAME !~ soc/soc/qspi/nib_n_reg*}] -to [get_ports {jb[*]}]
+## T = the clock period in ns (build.tcl sets ::arty_T = CLK_DIVIDE; 19 gives the original 6.5 / 10 / 15). WO-A2 headroom builds rescale with T:
+## in = T - 12.5, DDR out = T / 2 + 0.5, SDR out = T - 4.
+set arty_T [expr {[info exists ::arty_T] ? $::arty_T : 19.0}]
+set arty_in [expr {$arty_T - 12.5}]
+set arty_ddr [expr {$arty_T / 2.0 + 0.5}]
+set arty_out [expr {$arty_T - 4.0}]
+set_max_delay -datapath_only $arty_in -from [get_ports {jb[*]}] -to [get_cells -hier -filter {IS_SEQUENTIAL && NAME =~ soc/*}]
+set_max_delay -datapath_only $arty_in -from [get_ports {jb[*]}] -to [get_cells -hier -filter {IS_SEQUENTIAL && NAME =~ bridge/*}]
+set_max_delay -datapath_only $arty_ddr -from [get_cells -hier -filter {IS_SEQUENTIAL && NAME =~ soc/soc/qspi/nib_n_reg*}] -to [get_ports {jb[*]}]
+set_max_delay -datapath_only $arty_out -from [get_cells -hier -filter {IS_SEQUENTIAL && NAME !~ soc/soc/qspi/nib_n_reg*}] -to [get_ports {jb[*]}]

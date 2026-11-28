@@ -9,6 +9,8 @@
 //   'T' nh nl d0..d(n-1)   one SPI transaction, mode 0: CS0 low, n bytes shifted out (MSB first) while n
 //                          bytes are shifted in; each response byte goes back as it is received; CS0 high
 //                          after the last. n = nh*256+nl (1..65535; 0 is ignored).
+//   'W' a d0 d1 d2 d3      BENCH only: write the 32-bit (little endian) bench register a, answer 'w'
+//   'R' a                  BENCH only: answer the 4 bytes (LE) of bench register a
 //   'X'                    answer 'x', release the bus (pins hi-Z, CS pulled up by the Pmod), SoC reset
 //                          is released by arty_top (65536-clock stretch).
 //   anything else          answer '?'.
@@ -17,7 +19,9 @@
 module flash_bridge #(
     parameter CLK_HZ    = 52631578,
     parameter BAUD      = 921600,
-    parameter SPI_HALF  = 4
+    parameter SPI_HALF  = 4,
+    parameter REL_BIT   = 21,       // 'X' keeps the SoC in reset 2^REL_BIT clocks (a sim bench shortens it)
+    parameter BENCH     = 0         // 1: 'W' / 'R' reach the bench actor's registers (rtl/bench_actor.v)
 ) (
     input  wire       clk,
     input  wire       rst_n,        // async low: ck_rst & locked
@@ -27,7 +31,11 @@ module flash_bridge #(
     output wire [7:0] uio_o,
     output wire [7:0] uio_oe,
     input  wire       miso,
-    input  wire [735:0] stat          // debug counters of the SoC run, sent by 'S'
+    input  wire [735:0] stat,         // debug counters of the SoC run, sent by 'S'
+    output reg        reg_we,         // BENCH: register write strobe (1 clock)
+    output wire [7:0] reg_addr,
+    output wire [31:0] reg_wdata,
+    input  wire [31:0] reg_rdata
 );
     localparam integer BR_DIV = (CLK_HZ + BAUD / 2) / BAUD;
     localparam [47:0] MAGIC = 48'hA55A_4152_5459;
@@ -97,8 +105,13 @@ module flash_bridge #(
 
     // ---- command engine
     localparam S_IDLE = 0, S_CMD = 1, S_LH = 2, S_LL = 3, S_CSLO = 4, S_BYTE = 5, S_SHIFT = 6, S_CSHI = 7,
-               S_EXIT = 8, S_ENT = 9, S_STAT = 10;
+               S_EXIT = 8, S_ENT = 9, S_STAT = 10, S_WA = 11, S_WD = 12, S_WG = 13, S_RA = 14, S_RD = 15;
     reg [3:0]  st;
+    reg [7:0]  areg;
+    reg [31:0] wd;
+    reg [1:0]  wcnt;
+    assign reg_addr = areg;
+    assign reg_wdata = wd;
     reg [47:0] mseq;                  // last 6 bytes received while idle
     reg [15:0] n;
     reg [7:0]  len_h, sh_o, sh_i;
@@ -107,15 +120,16 @@ module flash_bridge #(
     reg [5:0]  dly;
     reg        cs_n, sck, mosi, drive, miso_s;
     reg [6:0]  sidx;
-    reg [21:0] rel_dly;            // 'X': keep the SoC in reset 2^21 clocks (40 ms) after the answer so the host can switch to the SoC's baud
+    reg [REL_BIT:0] rel_dly;            // 'X': keep the SoC in reset 2^21 clocks (40 ms) after the answer so the host can switch to the SoC's baud
     always @(posedge clk) miso_s <= miso;
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             st <= S_IDLE; mseq <= 0; own <= 0; cs_n <= 1; sck <= 0; mosi <= 0; drive <= 0; push <= 0; push_d <= 0;
             rel_dly <= 0; n <= 0; len_h <= 0; sh_o <= 0; sh_i <= 0; bitn <= 0; ph <= 0; dly <= 0;
+            areg <= 0; wd <= 0; wcnt <= 0; reg_we <= 0;
         end else begin
-            push <= 1'b0;
+            push <= 1'b0; reg_we <= 1'b0;
             case (st)
             S_IDLE: begin
                 if (rx_ferr) mseq <= 0;
@@ -132,9 +146,22 @@ module flash_bridge #(
                 case (rx_dat)
                     8'h54: st <= S_LH;                                            // 'T'
                     8'h53: begin sidx <= 0; st <= S_STAT; end                      // 'S': 92 status bytes
+                    8'h57: if (BENCH) st <= S_WA; else begin push <= 1'b1; push_d <= 8'h3F; end   // 'W'
+                    8'h52: if (BENCH) st <= S_RA; else begin push <= 1'b1; push_d <= 8'h3F; end   // 'R'
                     8'h58: begin push <= 1'b1; push_d <= 8'h78; st <= S_EXIT; end // 'X'
                     default: begin push <= 1'b1; push_d <= 8'h3F; end
                 endcase
+            end
+            S_WA: if (rx_vld) begin areg <= rx_dat; wcnt <= 0; st <= S_WD; end
+            S_WD: if (rx_vld) begin
+                wd <= {rx_dat, wd[31:8]}; wcnt <= wcnt + 1'b1;
+                if (wcnt == 2'd3) st <= S_WG;
+            end
+            S_WG: begin reg_we <= 1'b1; push <= 1'b1; push_d <= 8'h77; st <= S_CMD; end   // 'w'
+            S_RA: if (rx_vld) begin areg <= rx_dat; sidx <= 0; st <= S_RD; end
+            S_RD: if (!push && (f_wr - f_rd) < 3'd3) begin
+                push <= 1'b1; push_d <= reg_rdata[8*sidx[1:0] +: 8]; sidx <= sidx + 1'b1;
+                if (sidx[1:0] == 2'd3) st <= S_CMD;
             end
             S_LH: if (rx_vld) begin len_h <= rx_dat; st <= S_LL; end
             S_LL: if (rx_vld) begin
@@ -168,7 +195,7 @@ module flash_bridge #(
             S_CSHI: if (dly != 0) dly <= dly - 1'b1; else begin cs_n <= 1'b1; st <= S_CMD; end
             S_EXIT: if (tx_idle && !push) begin
                 drive <= 1'b0;
-                if (rel_dly[21]) begin own <= 1'b0; mseq <= 0; st <= S_IDLE; rel_dly <= 0; end else rel_dly <= rel_dly + 1'b1;
+                if (rel_dly[REL_BIT]) begin own <= 1'b0; mseq <= 0; st <= S_IDLE; rel_dly <= 0; end else rel_dly <= rel_dly + 1'b1;
             end
             default: st <= S_IDLE;
             endcase

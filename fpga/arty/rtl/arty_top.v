@@ -14,6 +14,8 @@ module arty_top #(
     parameter real CLK_DIVIDE = 19.0,
     parameter FORCE_RDLATE   = 0,    // test only: 1 ORs 1 into ui_in[0] (qspi_rd_late), as SW0 does
     parameter FORCE_NOSTREAM = 0,    // test only: 1 ORs 1 into ui_in[2] (no flash streaming), as SW1 does
+    parameter REL_BIT        = 21,   // the bridge's 'X' reset hold, 2^REL_BIT clocks (a sim bench shortens it)
+    parameter BENCH          = 0,    // 1: the bench actor (rtl/bench_actor.v) between the pins and the SoC: gamepad, cue handler, meters; 0 = the fA netlist
     parameter IN_DELAY       = 0     // test only: JB data inputs into the SoC pass through this many clk register stages (0..3), a longer round trip
 ) (
     input  wire       CLK100MHZ,
@@ -38,9 +40,11 @@ module arty_top #(
     // ---- flash bridge
     wire       own, br_tx;
     wire [7:0] br_o, br_oe;
-    flash_bridge #(.CLK_HZ(CLK_HZ)) bridge (
+    wire        br_we; wire [7:0] br_addr; wire [31:0] br_wdata, br_rdata;
+    flash_bridge #(.CLK_HZ(CLK_HZ), .BENCH(BENCH), .REL_BIT(REL_BIT)) bridge (
         .clk(clk), .rst_n(ck_rst & locked), .rx(uart_txd_in), .tx(br_tx), .own(own),
-        .uio_o(br_o), .uio_oe(br_oe), .miso(uio_in[2]), .stat(stat));
+        .uio_o(br_o), .uio_oe(br_oe), .miso(uio_in[2]), .stat(stat),
+        .reg_we(br_we), .reg_addr(br_addr), .reg_wdata(br_wdata), .reg_rdata(br_rdata));
 
     // ---- passive run monitor (debug aid for the bridge's 'S' command): counters since the SoC's last reset release
     reg [23:0] sck_n = 0; reg [7:0] cs0_n = 0, cs1_n = 0, cs2_n = 0, tx_n = 0, rel_n = 0;
@@ -83,10 +87,24 @@ module arty_top #(
     end
 
     // ---- the wrapper
-    wire [7:0] ui_in = {ja[7:4], ja[3] & uart_txd_in, ja[2] | sw[1] | FORCE_NOSTREAM[0], ja[1], ja[0] | sw[0] | FORCE_RDLATE[0]};
+    wire [7:0] ui_phys = {ja[7:4], ja[3] & uart_txd_in, ja[2] | sw[1] | FORCE_NOSTREAM[0], ja[1], ja[0] | sw[0] | FORCE_RDLATE[0]};
+    wire [7:0] ui_in;
+    wire       soc_rst_n;
+    generate if (BENCH) begin : BA
+        reg own_q = 1'b0;
+        always @(posedge clk) own_q <= own;
+        bench_actor act (
+            .clk(clk), .rst_n(ck_rst & locked), .run_start(own_q & ~own), .soc_run(rst_n_r),
+            .uo_out(uo_out), .uio_oe(uio_oe), .ui_phys(ui_phys), .ui_out(ui_in), .soc_rst_n(soc_rst_n),
+            .we(br_we), .addr(br_addr), .wdata(br_wdata), .rdata(br_rdata));
+    end else begin : NA
+        assign ui_in = ui_phys;
+        assign soc_rst_n = 1'b1;
+        assign br_rdata = 32'h0;
+    end endgenerate
     tt_um_alfadelta10010_alphaone_soc soc (
         .ui_in(ui_in), .uo_out(uo_out), .uio_in(uio_soc_in), .uio_out(uio_out), .uio_oe(uio_oe),
-        .ena(1'b1), .clk(clk), .rst_n(rst_n_r));
+        .ena(1'b1), .clk(clk), .rst_n(rst_n_r & soc_rst_n));
 
     // ---- JB: the SoC's uio, or the bridge's SPI master while it holds the bus
     genvar i;

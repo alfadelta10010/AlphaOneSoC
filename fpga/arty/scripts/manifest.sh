@@ -23,6 +23,6 @@ else
     done
     bad=0
 fi
-for f in rtl/rf_top_fpga.v rtl/arty_top.v rtl/arty_clk.v rtl/flash_bridge.v; do echo "own  $(sha256sum $f | cut -d' ' -f1)  $f" >> $M; done
-echo "manifest ok: $(grep -c '^pin ' $M) pin files == $PIN; own: rf_top_fpga.v arty_top.v arty_clk.v flash_bridge.v"
+for f in rtl/rf_top_fpga.v rtl/arty_top.v rtl/arty_clk.v rtl/flash_bridge.v rtl/bench_actor.v; do echo "own  $(sha256sum $f | cut -d' ' -f1)  $f" >> $M; done
+echo "manifest ok: $(grep -c '^pin ' $M) pin files == $PIN; own: rf_top_fpga.v arty_top.v arty_clk.v flash_bridge.v bench_actor.v"
 exit $bad
