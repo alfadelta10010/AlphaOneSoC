@@ -81,7 +81,7 @@ _start:
     li   s6, 0xA7
 5:  WAITC 52630000
     CMD  s6
-    xori s6, s6, 1               # 0xA7 <-> 0xA6
+    xori s6, s6, 3               # 0xA7 (inverse) <-> 0xA4 (normal); SSD1331 0xA6 = all pixels off
     j    5b
 
     .section .rodata
