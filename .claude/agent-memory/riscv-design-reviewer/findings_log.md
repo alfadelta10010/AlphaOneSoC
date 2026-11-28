@@ -109,3 +109,11 @@ metadata:
   start, sibling cleared there). MINOR: B1 sector invariant BMC 18 only; B2 M-A5 cache side unasserted; B3 no river_core/
   EQY/GL on cache832, EQY EXPECT not refit (-136 tags); B4 HM5 survivor. NIT: qspi_ctrl tCEM comment stale, miss-wait
   bound omits straddle double-miss, "EN 0->1 cold" corner, "line" 16 vs 32 B. See finding_adv_tip_cache_2026-11-25.md.
+- 2026-11-26 adv-verif slice R4 (cache/mem_ctrl/qspi_ctrl/soc_bus @ddcd979, = f75a734 RTL): no RTL defect. Settled by run:
+  FENCE.I alone restores coherence incl. in-flight fills (3 mutants killed), M-A5 comb (yosys), B1 ghost-tag 1-inductive,
+  soc_bus decode 200k addrs, integrated cache+mem_ctrl+qspi+Pmod stress at 19 ns. MINOR (verif): partial-tag alias mutants
+  (drop addr[31] / addr[23]) survive tb_cache and cache formal. See finding_adv_verif_R4_mempath_2026-11-26.md.
+- 2026-11-26 adv-verif R2 decode/execute/muldiv (ddcd979): NO RTL defect. Whole-core yosys SAT (FFs free) proves exact illegal set,
+  SYSTEM recognisers, controller, ALU/shift/branch via real wiring, M operands, muldiv_want->!flush; RVC 49,152 exhaustive;
+  muldiv 488k ops 0 fails. MINOR: PXS3 guard untested (needs straddle + upper-half PMP deny; probe kills it), no committed
+  exhaustive illegal proof. NIT: docs:557 "no early termination" false. See finding_adv_verif_R2_decode_2026-11-26.md.

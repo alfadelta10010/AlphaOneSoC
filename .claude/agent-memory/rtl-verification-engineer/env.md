@@ -204,3 +204,7 @@
   Miter fact: yosys opt_merge merges the two copies' flops whose D/clk are identical (e.g. cap_n <= io_in), so those
   start equal even with free init. run.sh's sby kill = PDR_TIMEOUT (default 1200) + 600 for EVERY sby mode (sbmc too):
   "ERROR no sby status" with "Keyboard interrupt or external termination" in the log = time box.
+- 2026-11-27 GL facts: tb_tt_um fail() prints only errors 1-40 (l.274); run_gl.sh's verdict cycle = last "(cycle N)" line, NOT run length.
+  pnl `net` = conb_1 LO (declared, 0): mutate_netlist mutants are true stuck-at-0. Local queue (/var/tmp/aos-local/lslot.sh) can hold
+  prio-5 jobs >10 min behind other agents; a 4x4 GL iverilog compile alone takes several minutes. Verilator `-I` = `-y` (src only):
+  a tb model in tb/ must be listed explicitly.
