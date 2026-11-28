@@ -86,6 +86,7 @@ module sd_spi_model #(
     reg     cmd8bad = 1'b0, no16 = 1'b0;    // +SD_CMD8BAD, +SD_NO16
     reg [31:0] cap_blks = 32'hFFFFFFFF, cap_tmp = 32'h0;   // +SD_BLKS
     reg     cap_set = 1'b0, sparse = 1'b0;           // +SD_BLKS given, +SD_SPARSE
+    reg     use_disk = 1'b0;                         // the bench sets it at time 0 when it loads a disk image
     reg     wr_once = 1'b0;                 // +SD_WRONCE: +SD_WRRESP applies to the first write only
     reg [7:0] st_pend = 8'h00;              // status bits a refused write left, cleared by CMD13
     reg [31:0] rs = 32'h1;
@@ -155,8 +156,7 @@ module sd_spi_model #(
         end
     endfunction
 
-    // A real disk, when the bench loads one
-    reg        use_disk = 1'b0;
+    // A real disk, when the bench loads one (use_disk is declared above, before cap_check reads it)
     reg [7:0]  disk [0:DISK_BLKS * 512 - 1];
 
     // Written blocks (up to 4): block number and data
