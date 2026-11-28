@@ -14,8 +14,10 @@
 #   unit      make test-all, then test-seeds with seeds 1..8, then test-wrapper-soc (the mailbox
 #             programs through the pins at 10 and 20 ns, RTL)
 #   directed  tests/directed/run.sh plain, with +RF_X +RF_COLLIDE_X, and soc
-#   formal    tb/formal/run.sh default list on both engines (full verdict lines compared with
-#             scripts/verify-all.expected, depth/timeout env overrides unset), then --nonvac on every harness that has a .nonvac
+#   formal    tb/formal/run.sh default list on both engines (verdict lines compared with
+#             scripts/verify-all.expected without the engine word and induction length, depth/timeout
+#             env overrides unset), then --nonvac on every default-list harness that has a .nonvac
+#             (every copy must report OK, rc 0)
 #   rvfi      tb/rvfi/run.sh, one run per solver family, then the fault matrix (mutants.sh)
 #   mutation  tb/mutate/run.py on the src files changed since BASE (default main); the
 #             kills are compared with LAST (an earlier results.tsv); without LAST the verdict is
@@ -98,8 +100,11 @@ st_formal() {
   for v in $(env | sed -n 's/^\([A-Za-z0-9_]*_\(DEPTH\|TIMEOUT\)\)=.*/\1/p') DEPTH BMC_DEPTH NVDEPTH; do unset "$v"; done
   # the full verdict line minus any "(trace: ...; log: ...)" path. The sat leg proves the
   # induction harnesses with yosys sat ("k-induction"), the sby leg with sby ("sby k-induction"):
-  # one expected file serves both legs, so the engine word is dropped; the length is kept
-  norm() { sed -E 's/ \((trace|log): [^)]*\)//g; s/\(sby k-induction,/(k-induction,/; s/ +$//' | sort; }
+  # one expected file serves both legs, so the engine word is dropped, and so is the length: sat prints
+  # the length at which the induction closed, sby the harness's IDEPTH, and they differ whenever
+  # IDEPTH > 1 (cache_pt 1/2, cache_ind 2/4). PROVED is PROVED either way: an induction that needs more
+  # than IDEPTH prints FAILED. The expected file keeps sby's lines as printed.
+  norm() { sed -E 's/ \((trace|log): [^)]*\)//g; s/\(sby k-induction,/(k-induction,/; s/\(k-induction, length [0-9]+\)/(k-induction)/; s/ +$//' | sort; }
   norm < scripts/verify-all.expected > "$OUT/formal.expected"; nexp=$(grep -c . "$OUT/formal.expected")
   for eng in sat sby; do
     FORMAL_ENGINE=$eng OUT_DIR="$OUT/formal_$eng" bash tb/formal/run.sh > "$OUT/formal.$eng.log" 2>&1
@@ -110,10 +115,13 @@ st_formal() {
   # only harnesses of the default list (the names in verify-all.expected); opt-in ones (mem_li, ...) are residuals
   local names=""; for f in tb/formal/*.nonvac; do n=$(basename "$f" .nonvac)
     awk -v n="$n" '$2==n{f=1} END{exit !f}' scripts/verify-all.expected && names="$names $n"; done
-  bash tb/formal/run.sh --nonvac $names > "$OUT/formal.nonvac.log" 2>&1
-  local ok miss er; ok=$(grep -c '^NONVAC-OK' "$OUT/formal.nonvac.log"); miss=$(grep -c '^NONVAC-MISS' "$OUT/formal.nonvac.log"); er=$(grep -c '^NONVAC-ERROR' "$OUT/formal.nonvac.log")
-  txt="$txt nonvac:ok=$ok,miss=$miss,error=$er"
-  [ "$miss" = 0 ] && [ "$er" = 0 ] && [ "$ok" -gt 0 ] || bad=1
+  bash tb/formal/run.sh --nonvac $names > "$OUT/formal.nonvac.log" 2>&1; local nrc=$?
+  local ok miss er want=0; ok=$(grep -c '^NONVAC-OK' "$OUT/formal.nonvac.log"); miss=$(grep -c '^NONVAC-MISS' "$OUT/formal.nonvac.log"); er=$(grep -c '^NONVAC-ERROR' "$OUT/formal.nonvac.log")
+  # every copy must report OK: as many OK lines as copies in the gated .nonvac files (run.sh skips empty,
+  # '#' and 'engine' lines), and rc 0, so a run cut short after its first copies cannot pass
+  for n in $names; do want=$((want + $(grep -cvE '^(#|$|engine )' "tb/formal/$n.nonvac"))); done
+  txt="$txt nonvac:ok=$ok/$want,miss=$miss,error=$er,rc=$nrc"
+  [ "$miss" = 0 ] && [ "$er" = 0 ] && [ "$ok" -gt 0 ] && [ "$ok" = "$want" ] && [ "$nrc" = 0 ] || bad=1
   grep -qE '^(ERROR|NONVAC-ERROR)' "$OUT"/formal.*.log && { vd formal ERROR "$txt"; return; }
   [ $bad = 0 ] && vd formal PASS "$txt" || vd formal FAIL "$txt"
 }
