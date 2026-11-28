@@ -41,6 +41,7 @@ def main():
     ap.add_argument("-p", "--port", default="/dev/ttyUSB1"); ap.add_argument("--log", required=True)
     ap.add_argument("--soc-baud", type=int, default=113430)
     ap.add_argument("--cmds"); ap.add_argument("--boot-timeout", type=float, default=120)
+    ap.add_argument("--tail-secs", type=float, default=0, help="keep capturing this long after the last command")
     ap.add_argument("--soak-cmd"); ap.add_argument("--soak-secs", type=float, default=0)
     ap.add_argument("--hang-secs", type=float, default=300, help="soak: no output for this long = hang")
     a = ap.parse_args()
@@ -57,7 +58,7 @@ def main():
     if not con.expect("/ # ", a.boot_timeout): print("BOOT TIMEOUT (no prompt) after %.1f s" % (time.time() - t0)); sys.exit(2)
     print("shell prompt after %.1f s" % (time.time() - t0), flush=True)
     for l in (open(a.cmds).read().splitlines() if a.cmds else []):
-        if not l.strip(): continue
+        if not l.strip() or l.startswith('#'): continue
         ok = con.run(l)
         print("cmd %r %s" % (l, "ok" if ok else "TIMEOUT"), flush=True)
         if not ok: sys.exit(3)
@@ -71,6 +72,8 @@ def main():
         con.p.s.write(b"\x03")                 # ^C ends the loop
         con.pump(2)
         con.run("echo soak-end-ok", 30)
+    te = time.time() + a.tail_secs
+    while time.time() < te: con.pump(1.0)
     print("LXRUN DONE")
     port.close()
 if __name__ == "__main__": main()
