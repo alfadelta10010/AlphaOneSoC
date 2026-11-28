@@ -1,6 +1,6 @@
 /* Memory soak for the Arty (WO-A2 C1): both PSRAMs (the 16 MB window at 0x80000000, two 8 MB chips) and the flash.
  * Loaded by the shipped loader like any payload (sw/common crt0, uart; link: sw/common/payload.ld). Never ends (no FINISH).
- * Per pass (mode = pass & 3: bit 0 = instruction cache on (CACHE_CTL 5) / off (0; every instruction fetch is a PSRAM read, about 10x slower, so those passes test one 1/16 slice of the range, rotating), bit 1 = flash streaming off / as booted):
+ * Per pass (mode = pass & 3: bit 0 = instruction cache on (CACHE_CTL 5) / off (0; measured on the board: a full 16 MB pass takes 506 s with the cache off), bit 1 = flash streaming off / as booted):
  *   t1 march C- over every word, t2 xorshift data xor the address (write, read ascending, read descending),
  *   t3 byte lanes (sb x4 -> lw, then lbu), t4 halfword lanes (sh x2 -> lw, then lhu), t5 CRC32 of FLASH_LEN bytes of flash
  *   read through the XIP window with lw (the host compares it with zlib.crc32 of the padded image).
@@ -110,7 +110,6 @@ int main(void)
         QSPI_CFG = (m & 2) ? (cfg0 & ~1u) : cfg0;
         nerr = 0; for (i = 0; i < 6; i++) errt[i] = 0;
         uint32_t l = lo, h = HI_ADDR;
-        if (m & 1) { uint32_t sl = ((h - l) / 16) & ~3u, k = (pass >> 2) & 15; l = lo + k * sl; h = l + sl; }
         march((volatile uint32_t *)l, (volatile uint32_t *)h);
         rnd((volatile uint32_t *)l, (volatile uint32_t *)h, 0x1234567u + pass * 0x9E3779B1u);
         lanes(l, h, pass * 0x01010101u + 0x5A);
