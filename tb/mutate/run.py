@@ -12,7 +12,8 @@ left out of every rate. A bench that has to be stopped by the timeout here
 counts as a kill (a hang is a failure), and is labelled TIMEOUT.
 
   tb/mutate/run.py --check              every find string occurs once,
-                                        every mutant compiles and no ID is used twice
+                                        every mutant compiles, no ID is used twice and
+                                        every formal harness of the map is a run.sh harness
   tb/mutate/run.py [-j 2] [--only CS01,CS02] [--file csr.v]
                    [--benches unit,dir,soc,dir-soc,formal] [--keep]
   tb/mutate/run.py --report             kill matrix from the results file
@@ -62,17 +63,17 @@ UNIT_EXTRA = {"pmp.v": ["test-pmp"], "clint.v": ["test-clint"]}
 SOC_FILES = {"plic.v", "mem_ctrl.v", "qspi_ctrl.v", "soc_bus.v", "alphaone_soc.v", "uart.v",
              "gpio.v", "spi.v", "tt_um_alfadelta10010_alphaone_soc.v", "syscon.v", "pwm.v", "cache.v"}
 
-# formal: run.sh's inner limits are 1800 s (yosys) and PDR_TIMEOUT + 600 = 1800 s (sby, pdr
-# harnesses of the mutation lists); the outer limit is inner max + 600 so a slow proof ends
-# inside run.sh with a verdict, never by a race with this timeout. A formal TIMEOUT is an
-# ERROR (no verdict), never a kill.
-TIMEOUT = {"unit": 1800, "dir": 3600, "dir-soc": 14400, "soc": 3600, "formal": 1800 + 600}
-# Formal harnesses (tb/formal/<name>_props.sv) per source file. soc_rst_sync is
-# structural and has no _props.sv.
-# Cover (*_cov), mem_li, md07_miter and the *_cov harnesses are left out: a cover
-# harness FAILS on a mutant that merely makes a trace unreachable (not a bug
-# found), and mem_li / md07_miter are opt-in (no engine closes them in the time
-# box). Every pdr harness's PDR_TIMEOUT (1200 s) + 600 is below TIMEOUT["formal"].
+# formal: the limit is per harness (formal_cap): run.sh's inner limits are 1800 s (yosys) and
+# PDR_TIMEOUT + 600 (sby; PDR_TIMEOUT from run.sh --table, 1200 by default, 3600 for cache), and the
+# outer limit is the larger inner one + 600, so a slow proof ends inside run.sh with a verdict, never
+# by a race with this timeout. A formal TIMEOUT is an ERROR (no verdict), never a kill.
+TIMEOUT = {"unit": 1800, "dir": 3600, "dir-soc": 14400, "soc": 3600}
+# Formal harnesses per source file. Every name must be a default harness of tb/formal/run.sh
+# (run.sh --table, which resolves PROPN: cache_pt and cache_en are built from cache_props.sv);
+# an unknown name stops the run and fails --check, it is never left out without a word.
+# Cover harnesses (*_cov) are left out, except core_req_cov (FC88's killer, through its .nonvac):
+# a cover harness FAILS on a mutant that merely makes a trace unreachable (not a bug found).
+# mem_li and md07_miter are opt-in (no engine closes them in the time box).
 MEM = ["mem_flash", "mem_tcem", "mem_tcem_burst", "mem_arb", "mem_ld"]
 FORMAL = {"csr.v": ["csr"],
           "fyracore.v": ["core_hold", "core_req", "core_req_cov", "core_fetch", "core_df"],
@@ -81,17 +82,43 @@ FORMAL = {"csr.v": ["csr"],
           "plic.v": ["plic", "bus"], "gamepad.v": ["gamepad"], "pwm.v": ["pwm"], "pinmux.v": ["pinmux"], "alphaone_soc.v": ["soc_rst_sync"],
           "spi.v": ["spi_core", "spi_dc", "spi_bb", "spi_bb1", "spi_cover"],
           "gpio.v": ["spi_bus", "spi_bb", "spi_bb1", "spi_f12", "bus"],
-          "mem_ctrl.v": MEM, "qspi_ctrl.v": MEM + ["qspi_strap", "qspi_burst_eq"],
-          "cache.v": ["cache", "cache_pt", "cache_en"],
+          "mem_ctrl.v": MEM, "qspi_ctrl.v": MEM + ["qspi_strap", "qspi_burst_eq", "qspi_pins"],
+          "cache.v": ["cache", "cache_pt", "cache_en", "cache_ind", "cache_data"],
           "soc_bus.v": ["bus"], "uart.v": ["uart", "bus"],
           "muldiv.v": ["md07"],
           "tt_um_alfadelta10010_alphaone_soc.v": ["spi_f12"]}
-# No <name>_props.sv of their own: structural, or a define/PROPN variant of mem/spi_bb.
-NO_PROPS = {"soc_rst_sync", "spi_f12", "spi_bb1"} | set(MEM)
 FORMAL_BIN_DEFAULT = os.path.expanduser("~/tools/oss-cad-suite/bin")
 
 
 SKIP_FORMAL = set()
+_TABLE = None
+
+
+def formal_table():
+    """{harness: PDR_TIMEOUT} for run.sh's default harnesses (bash tb/formal/run.sh --table)."""
+    global _TABLE
+    if _TABLE is None:
+        p = subprocess.run(["bash", "tb/formal/run.sh", "--table"], cwd=ROOT, capture_output=True, text=True)
+        t = {}
+        for ln in p.stdout.splitlines():
+            c = ln.split()
+            if len(c) == 3 and c[2].isdigit():
+                t[c[0]] = int(c[2])
+        if p.returncode != 0 or not t:
+            sys.exit("run.py: tb/formal/run.sh --table failed (rc %d): %s"
+                     % (p.returncode, (p.stdout + p.stderr).strip()[:400]))
+        _TABLE = t
+    return _TABLE
+
+
+def formal_unknown():
+    """[(file, harness)] of the formal map that run.sh does not know."""
+    t = formal_table()
+    return [(f, h) for f in sorted(FORMAL) for h in FORMAL[f] if h not in t]
+
+
+def formal_cap(h):
+    return max(1800, formal_table()[h] + 600) + 600
 
 
 def make_has(target):
@@ -107,8 +134,10 @@ def benches_for(f, kinds):
         units += [t for t in UNIT_EXTRA.get(f, []) if make_has(t)]
         out += [("unit", t) for t in units]
     if "formal" in kinds:
-        out += [("formal", h) for h in FORMAL.get(f, []) if h not in SKIP_FORMAL
-                if h in NO_PROPS or os.path.exists(os.path.join(ROOT, "tb/formal/%s_props.sv" % h))]
+        unk = [h for ff, h in formal_unknown() if ff == f]
+        if unk:
+            sys.exit("run.py: formal map for %s names harnesses run.sh does not know: %s" % (f, " ".join(unk)))
+        out += [("formal", h) for h in FORMAL.get(f, []) if h not in SKIP_FORMAL]
     if f in SOC_FILES:
         if "soc" in kinds:
             out += [("soc", "test-soc-periph"), ("soc", "test-wrapper")]
@@ -192,7 +221,7 @@ def score(entry, kinds, keep):
                 env["OUT_DIR"] = absbase
                 if "FORMAL_BIN" not in env and os.path.isdir(FORMAL_BIN_DEFAULT):
                     env["FORMAL_BIN"] = FORMAL_BIN_DEFAULT
-                rc, dt = run(["bash", "tb/formal/run.sh", b], env, TIMEOUT[kind], log)
+                rc, dt = run(["bash", "tb/formal/run.sh", b], env, formal_cap(b), log)
                 if rc == 1 and "did not close" in first_fail(log):
                     # Not a reachable violation: induction just failed to close.
                     # Rerun as bmc from reset (NONVAC_RUN, depth NVDEPTH, 24 by
@@ -208,7 +237,7 @@ def score(entry, kinds, keep):
                     except OSError:
                         pass
                     log2 = log.replace(".log", "-bmc.log")
-                    rc2, dt2 = run(["bash", "tb/formal/run.sh", b], env2, TIMEOUT[kind], log2)
+                    rc2, dt2 = run(["bash", "tb/formal/run.sh", b], env2, formal_cap(b), log2)
                     dt += dt2
                     if rc2 == 1 and "did not close" not in first_fail(log2):
                         log = log2
@@ -339,6 +368,9 @@ def main():
                 bad += 1
                 print("DUPLICATE %s: %s and %s" % (e[0], seen[e[0]], e[1]))
             seen.setdefault(e[0], e[1])
+        for f, h in formal_unknown():   # a mapped harness run.sh does not know would be dropped from every run
+            bad += 1
+            print("UNKNOWN-FORMAL %s: %s" % (f, h))
         for e in sel:
             d = os.path.join(ROOT, MUT, "check", e[0])
             shutil.rmtree(d, ignore_errors=True)

@@ -116,11 +116,18 @@ while [ $# -gt 0 ]; do
   case "$1" in
     -e) EDIR="$2"; shift 2;;
     --nonvac) NONVAC=1; shift;;
+    --table) TABLE=1; shift;;
     *) break;;
   esac
 done
 if [ -n "$EDIR" ]; then OUT="$EDIR"; mkdir -p "$OUT"; ENGINE=sby; fi
 names=("$@"); [ ${#names[@]} = 0 ] && names=("${BUILTIN[@]}" "${SIDE[@]}")
+# --table: one line per default harness, `<name> <props module name (PROPN or name)> <PDR_TIMEOUT>`, for
+# tb/mutate/run.py (its formal map and per-harness time limit); exit 1 if a sidecar is broken
+if [ "${TABLE:-0}" = 1 ]; then
+  for n in "${BUILTIN[@]}" "${SIDE[@]}"; do echo "$n ${PROPN[$n]:-$n} ${PDR_TIMEOUT[$n]:-1200}"; done
+  exit $err
+fi
 
 # --nonvac N...: tb/formal/N.nonvac lists broken copies, one per line, each of which
 # the harness must FAIL (a cover harness: anything but COVERED). Lines:
