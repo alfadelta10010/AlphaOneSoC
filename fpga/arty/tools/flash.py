@@ -6,12 +6,15 @@
   flash.py --id -p ...                         only read the JEDEC id (expects ef 70 18)
   flash.py --sim image.bin                     drive the bridge bench (sim/tb_bridge.v +STDIN) instead of a port
 
+Large images: 64 KB block erase (D8h) over the image range only, 256 B page program (WREN+PP in one USB write), readback in
+1024-byte frames checked by CRC32 (and chunkwise to locate a failure).
+
 One 'T' transaction is limited to <= 1024 bytes (the bridge's TX frame is 1 clock longer than the host's at 921600, so a
 longer back-to-back burst could overflow its 4-byte echo FIFO); flash.py sends <= 260. The port is opened with DTR/RTS low.
 Entry: bytes A5 5A 41 52 54 59 at 921600 baud; the bridge answers 'B'. Then 'T' nh nl data = one SPI
 transaction (CS0 low .. high), every byte is echoed with the MISO byte. 'X' releases the SoC.
 """
-import argparse, subprocess, sys, time
+import argparse, subprocess, sys, time, zlib
 
 MAGIC = bytes([0xA5, 0x5A, 0x41, 0x52, 0x54, 0x59])
 
@@ -23,6 +26,8 @@ class Port:
         self.s.port, self.s.baudrate, self.s.timeout = dev, baud, 2
         self.s.dtr = False; self.s.rts = False
         self.s.open()
+        try: self.s.set_low_latency_mode(True)     # FTDI latency timer 16 ms -> 1 ms (many small frames)
+        except Exception: pass
     def write(self, b): self.s.write(b)
     def read(self, n):
         d = self.s.read(n)
@@ -64,10 +69,50 @@ def txn(port, data):
     port.write(b"T" + bytes([n >> 8, n & 255]) + data)
     return port.read(n)
 
-def wait_idle(port):
+def txn_many(port, frames):
+    """Several 'T' frames sent back to back (each <= 1024 bytes), all echoes read afterwards: one USB round trip."""
+    out = b"".join(b"T" + bytes([len(d) >> 8, len(d) & 255]) + d for d in frames)
+    port.write(out)
+    return [port.read(len(d)) for d in frames]
+
+def wait_idle(port, poll=8):
+    # status register read, <poll> status bytes per transaction (WIP only falls, so the last byte decides)
     for _ in range(100000):
-        if not txn(port, b"\x05\x00")[1] & 1: return
+        if not txn(port, b"\x05" + bytes(poll))[-1] & 1: return
     raise IOError("flash stays busy")
+
+def addr(c, a): return bytes([c, (a >> 16) & 255, (a >> 8) & 255, a & 255])
+
+def program(port, img, verify=True):
+    t0 = time.time()
+    nblk = (len(img) + 65535) // 65536
+    for blk in range(nblk):                          # 64 KB block erase (D8h) over the image range only
+        txn_many(port, [b"\x06", addr(0xD8, blk * 65536)]); wait_idle(port, 64)
+    t1 = time.time()
+    for off in range(0, len(img), 256):
+        pg = img[off:off + 256]
+        txn_many(port, [b"\x06", addr(0x02, off) + pg]); wait_idle(port, 4)
+    t2 = time.time()
+    mb = len(img) / 1e6
+    print("erase %d x 64 KB in %.1f s, program %d bytes in %.1f s (%.2f s/MB, %.1f KB/s overall)" % (
+        nblk, t1 - t0, len(img), t2 - t1, (t2 - t0) / mb, len(img) / 1e3 / (t2 - t0)))
+    if verify:
+        t3 = time.time(); crc = 0; bad = []
+        for off in range(0, len(img), 1020):         # one 1024-byte frame: 03 + 3 address + 1020 data
+            n = min(1020, len(img) - off)
+            got = txn(port, addr(0x03, off) + bytes(n))[4:]
+            if got != img[off:off + n]: bad.append(off)
+            crc = zlib.crc32(got, crc)
+        want = zlib.crc32(img)
+        if crc != want or bad:
+            off = bad[0]; n = min(1020, len(img) - off)
+            got = txn(port, addr(0x03, off) + bytes(n))[4:]
+            i = next(i for i in range(n) if got[i] != img[off + i])
+            sys.exit("VERIFY FAIL at 0x%06x (readback crc32 %08x, image %08x, %d bad chunks)" % (off + i, crc, want, len(bad)))
+        t4 = time.time()
+        print("verify OK crc32 %08x, %d bytes in %.1f s (%.1f KB/s); total erase+program+verify %.1f s = %.2f s/MB" % (
+            want, len(img), t4 - t3, len(img) / 1e3 / (t4 - t3), t4 - t0, (t4 - t0) / mb))
+
 
 def main():
     ap = argparse.ArgumentParser()
@@ -104,19 +149,7 @@ def main():
     if a.id:
         port.write(b"X"); port.read(1); port.close(); return
     img = open(a.image, "rb").read()
-    t0 = time.time()
-    for sec in range(0, len(img), 4096):
-        txn(port, b"\x06"); txn(port, bytes([0x20, sec >> 16, (sec >> 8) & 255, sec & 255])); wait_idle(port)
-    for off in range(0, len(img), 256):
-        pg = img[off:off + 256]
-        txn(port, b"\x06"); txn(port, bytes([0x02, off >> 16, (off >> 8) & 255, off & 255]) + pg); wait_idle(port)
-    print("programmed %d bytes in %.1f s" % (len(img), time.time() - t0))
-    if not a.no_verify:
-        for off in range(0, len(img), 256):
-            pg = img[off:off + 256]
-            got = txn(port, bytes([0x03, off >> 16, (off >> 8) & 255, off & 255]) + bytes(len(pg)))[4:]
-            if got != pg: sys.exit("VERIFY FAIL at 0x%06x" % off)
-        print("verify OK")
+    program(port, img, not a.no_verify)
     if not a.no_release:
         port.write(b"X"); port.read(1)
         print("SoC released")
