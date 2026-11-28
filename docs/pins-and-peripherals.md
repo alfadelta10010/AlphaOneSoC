@@ -1,8 +1,8 @@
 # AlphaOneSoC — pins and peripherals
 
-What each of the chip's 24 TinyTapeout I/O pins does, how the demo board and
-the Pmods connect to them, and the peripheral RTL that has to be built behind
-them.
+What each of the chip's 24 TinyTapeout I/O pins does, one example board
+setup (the author's, which the software stack supports), and the peripheral
+RTL behind the pins.
 
 **Status (2026-11-21, 4x4 branch).** The 3x4 submission has the UART
 (`src/uart.v`, polled subset), the GPIO block with the SPI controller
@@ -25,9 +25,24 @@ TinyTapeout QSPI Pmod on the bidirectional header. Its RP2350 is wired to
 every project pin: `ui_in[0..7]` = GPIO17–24, `uio[0..7]` = GPIO25–32,
 `uo_out[0..7]` = GPIO33–40.
 
+**What the chip needs.** Only the QSPI Pmod (flash and PSRAM, on `uio`) and a
+UART terminal (`ui_in[3]`, `uo_out[4]`). Everything else is general purpose:
+one SPI master (MOSI `uo_out[1]`, SCK `uo_out[3]`, MISO `ui_in[1]`) whose bus
+any number of devices can share, each with its own chip select on a GPIO
+output; GPIO in and out; a tone output (PWM1, `uo_out[7]`); and a gamepad
+receiver on `ui_in[4..6]`. The OLED, SD card and gamepad below are the
+author's board. The software (loader, drivers, device tree) supports them,
+but nothing in the chip requires them. Other SPI devices, for example an
+ILI9341 TFT or a W5500 Ethernet controller, use the same bus with their own
+chip select and control lines on free GPIO outputs. Suggestions for more
+supported setups are welcome.
+
 ## Chip pinout
 
-| Pin | Function | Direction | Connected to |
+The last column is the author's board, as an example.
+
+
+| Pin | Function | Direction | On the author's board |
 |---|---|---|---|
 | `uio[0]` | QSPI CS0 (flash) | out | QSPI Pmod |
 | `uio[1]` | QSPI SD0 | bidir | QSPI Pmod |
@@ -37,16 +52,16 @@ every project pin: `ui_in[0..7]` = GPIO17–24, `uio[0..7]` = GPIO25–32,
 | `uio[5]` | QSPI SD3 | bidir | QSPI Pmod |
 | `uio[6]` | QSPI CS1 (PSRAM A) | out | QSPI Pmod |
 | `uio[7]` | QSPI CS2 (PSRAM B) | out | QSPI Pmod |
-| `uo_out[0]` | OLED CS# = GPIO out 0 (pinmux default) | out | OLED CS# |
-| `uo_out[1]` | OLED MOSI = GPIO out 1, or SPI MOSI (a pin flop either way) | out | OLED SDIN and SD DI (MOSI) |
-| `uo_out[2]` | OLED D/C = GPIO out 2 | out | OLED D/C (moved there, see below) |
-| `uo_out[3]` | OLED SCK = GPIO out 3, or SPI SCK (a pin flop either way) | out | OLED SCK and SD SCK |
+| `uo_out[0]` | GPIO out 0 (resets high, e.g. an SPI CS#) | out | OLED CS# |
+| `uo_out[1]` | SPI MOSI, or GPIO out 1 (a pin flop either way) | out | OLED SDIN and SD DI (MOSI) |
+| `uo_out[2]` | GPIO out 2 | out | OLED D/C (moved there, see below) |
+| `uo_out[3]` | SPI SCK, or GPIO out 3 (a pin flop either way) | out | OLED SCK and SD SCK |
 | `uo_out[4]` | UART TX | out | RP2350 GPIO37 (UART1 RX) |
-| `uo_out[5]` | SD CS# = GPIO out 5 (resets high), or UART RTS# (pinmux code 2) | out | SD CS# (DAT3), by a jumper wire; the RP2350's GPIO38 (UART1 CTS) is on this pin |
-| `uo_out[6]` | OLED RES# and VCCEN = GPIO out 6, or PWM0 (pinmux code 4) | out | OLED RES# and VCCEN |
+| `uo_out[5]` | GPIO out 5 (resets high, e.g. an SPI CS#), or UART RTS# (pinmux code 2) | out | SD CS# (DAT3), by a jumper wire; the RP2350's GPIO38 (UART1 CTS) is on this pin |
+| `uo_out[6]` | GPIO out 6, or PWM0 (pinmux code 4) | out | OLED RES# and VCCEN |
 | `uo_out[7]` | PWM1 (fixed: the tone output; no pinmux alternative) | out | TT Audio Pmod, or the 7-segment DP |
 | `ui_in[0]` | `qspi_rd_late` strap during the pin reset (held through reboots), then GPIO in 0 | in | RP2350 GPIO17, or DIP 1 |
-| `ui_in[1]` | GPIO in 1, and SPI MISO | in | SD DO (MISO); DIP 2 must be off with the SD fitted |
+| `ui_in[1]` | SPI MISO, and GPIO in 1 | in | SD DO (MISO); DIP 2 must be off when a device drives MISO |
 | `ui_in[2]` | the no-stream strap during the pin reset (held through reboots), then GPIO in 2. 1 = flash streaming off at reset | in | DIP 3 (off = RP2350 pull-down = streaming on) |
 | `ui_in[3]` | UART RX | in | RP2350 GPIO20 (UART1 TX) |
 | `ui_in[4]` | gamepad LATCH, and GPIO in 4 | in | gamepad Pmod; DIP 5 off |
@@ -57,17 +72,19 @@ every project pin: `ui_in[0..7]` = GPIO17–24, `uio[0..7]` = GPIO25–32,
 **Pinmux.** Each `uo_out` pin has a default function (the table above) and
 may take its one alternate function by a code in the PINMUX register
 (section 11). Only pins 5 and 6 have one: pin 5 UART RTS# (code 2), pin 6 PWM0
-(code 4). **Pin 6 is the OLED's RES# and VCCEN (the 14 V boost-converter enable): code 4
-hands it to PWM0, which toggles RES# and VCCEN, resetting the panel and switching its boost supply
-with the PWM. Use code 4 only with the OLED absent or deliberately powered down.** Pin 7 is always PWM1 (no code). Every other code on every pin is not legal: the
+(code 4). **On the author's board pin 6 is the OLED's RES# and VCCEN (the 14 V boost-converter
+enable): code 4 hands it to PWM0, which toggles RES# and VCCEN, resetting the panel and switching its
+boost supply with the PWM. There, use code 4 only with the OLED absent or deliberately powered down.** Pin 7 is always PWM1 (no code). Every other code on every pin is not legal: the
 write stores 0 (the default function) and reads back 0 (WARL). RTS# exists only as such a
-feature: the default map gives `uo_out[5]` to SD CS#, so flow control
-means RTS# on pin 5 and no SD card.
+feature: the default map gives `uo_out[5]` to GPIO OUT bit 5, so flow control
+means RTS# on pin 5, which is then not available as a chip select (on the
+author's board: no SD card).
 
 **Reset values.** Every `uo_out` pin is a flop after the pinmux, and all eight
-reset to `0x39`: `uo_out[0]` (OLED CS#), `[3]` (SCK, SPI mode 3's idle-high
+reset to `0x39`: `uo_out[0]`, `[3]` (SCK, SPI mode 3's idle-high
 level, so enabling the transmitter makes no edge), `[4]` (UART TX idle) and
-`[5]` (SD CS#) high, `[6]` low (OLED held in reset, panel supply off), `[7]`
+`[5]` high, so pins 0 and 5 are the natural active-low chip selects; `[6]` low
+(on the author's board: the OLED held in reset, panel supply off), `[7]`
 (PWM1 idle) low. GPIO OUT resets to `0xB9`, which is the same on the pins that
 default to GPIO plus bit 7 and bit 4 high, so a pin switched to GPIO starts at
 its idle level, except pin 7, whose OUT bit resets to 1 while PWM1 idles at 0. UART TX, RTS# (when mapped) and the PWM sources
@@ -94,27 +111,35 @@ drives `0xB9` and RTS# on pin 5.)
   On the RP2350 these are plain UART1 function pins (GPIO20 TX, GPIO37 RX).
   The other listed pair (`ui_in[1]`, `uo_out[0]`) needs GPIO18's auxiliary
   UART function. GPIO38, the demo board's UART1 CTS pin, is `uo_out[5]`: RTS#
-  can be mapped there as a pinmux feature, but the default gives the pin to
-  SD CS# (below), so the RP2350's UART1 runs without CTS.
-* **Outputs are the scarce pins.** After TX, seven outputs remain. The OLED
-  needs five of them once PMODEN and VCCEN are tied off (below), the SD card's
-  CS# one more (the rest of the SD card shares the OLED's SPI lines), and the
-  tone (PWM1) one. That is the default map; the pinmux gives pins 5 and 6 one alternate function each (RTS#, PWM0); pin 7 is PWM1 always.
-* The OLED's SPI lines keep their Pmod positions (CS# 0, MOSI 1, SCK 3), so
-  the SPI transmitter can take over MOSI and SCK without moving anything.
+  can be mapped there as a pinmux feature, but by default the pin is GPIO out
+  5 (the SD card's CS# on the author's board), so the RP2350's UART1 runs
+  without CTS.
+* **Outputs are the scarce pins.** After TX, seven outputs remain: two for
+  the SPI bus (MOSI, SCK), one for the tone (PWM1) and four GPIO outputs (0,
+  2, 5, 6) for chip selects and control lines such as D/C or reset. On the
+  author's board the OLED takes CS# 0, D/C 2 and RES#/VCCEN 6 (PMODEN and
+  VCCEN tied off, below) and the SD card's CS# takes 5. The pinmux gives
+  pins 5 and 6 one alternate function each (RTS#, PWM0); pin 7 is PWM1 always.
+* MOSI and SCK keep the Pmod SPI positions (CS# 0, MOSI 1, SCK 3), so a Pmod
+  with the standard SPI pinout fits with its CS# on pin 0, and the SPI
+  transmitter takes over MOSI and SCK without moving anything.
 * **The TT Audio Pmod sits on the OUT header and passes `out[0-6]` through**,
-  so the OLED adapter stacks on it and the audio PWM on `uo_out[7]` reaches the
+  so an SPI Pmod (the author's OLED adapter) stacks on it and the audio PWM on `uo_out[7]` reaches the
   Pmod's filter and jack. The gamepad Pmod takes `ui_in[4..6]`, which replaces
   the keypad rows (the keypad is no longer a board setup).
 
-## Board setups
+## Example board setup (the author's)
+
+This is the setup the software stack (loader, drivers, device tree) supports
+today. It is one example, not a requirement: other devices go on the same
+pins (section 4, "Other SPI devices").
 
 The TT Audio Pmod sits on the OUT header (it passes `out[0-6]` through) and
 the OLED connects by jumper wires: either stacked through the PmodTPH2
 adapter below, or wired directly to the same `uo_out` pins. The gamepad Pmod
 goes on the IN header.
 
-### OLED (PmodOLEDrgb): the primary display
+### OLED (PmodOLEDrgb)
 
 The OLED goes through a PmodTPH2 used as a fixed adapter. The TPH2 is a
 straight 12-line pass-through with a test pin on top of each line. Three of
@@ -179,9 +204,9 @@ default map: its rows were `ui_in[4..7]` and its columns `uo_out[0..3]`.
   can only make flash reads slower (streaming off), never unbootable.
 * **RP2350 UART.**
   * UART1 on GPIO20 (TX) and GPIO37 (RX), **without CTS** by default: GPIO38
-    is `uo_out[5]`, the SD card's CS#, so it must be an input with no UART
-    function. Flow control needs RTS# mapped to pin 5 (PINMUX code 2), which
-    gives up the SD card; then CTS on GPIO38 works as before. Without it,
+    is `uo_out[5]` (GPIO out 5, here the SD card's CS#), so it must be an input
+    with no UART function. Flow control needs RTS# mapped to pin 5 (PINMUX
+    code 2), which gives up pin 5 as a chip select (here: the SD card); then CTS on GPIO38 works as before. Without it,
     the 8-deep RX FIFO is the only margin (section 2).
   * Do **not** enable its RTS: GPIO23 is `ui_in[6]`, the gamepad DATA line.
   * Leave GPIO21–24 as inputs.
@@ -194,8 +219,8 @@ default map: its rows were `ui_in[4..7]` and its columns `uo_out[0..3]`.
   `docs/qspi-memories.md` section 7.3a.
 * **7-segment display.** It is wired to every `uo_out` through solder
   jumpers JP1–8, so it flickers with the traffic. Cut the jumpers to stop
-  that. `uo_out[7]` (segment DP) is the audio PWM, `uo_out[5]` the SD card's
-  CS#; neither is a heartbeat LED.
+  that. `uo_out[7]` (segment DP) is the audio PWM, `uo_out[5]` GPIO out 5 (here
+  the SD card's CS#); neither is a heartbeat LED.
 
 ## Peripheral RTL
 
@@ -261,9 +286,9 @@ only with the registered IO read path (measured: combinational read data GRT
     `qspi_ctl_oe`, bits 1, 2, 4, 5 = `qspi_io_oe`. So whoever holds the chip
     in reset owns the QSPI bus without needing a clock, and the pins stay
     inputs after `rst_n` rises until the SoC has really been reset.
-  * `uo_out` is `0x39`, the pin flops' own reset values (OLED CS#, SCK, UART
-    TX and SD CS# high; RES#/VCCEN and AUDIO low: the OLED held in reset with
-    its panel supply off). Nothing moves when `rst` falls, because the SoC is
+  * `uo_out` is `0x39`, the pin flops' own reset values (pins 0 and 5, SCK
+    and UART TX high; pin 6 and AUDIO low; on the author's board both CS# are
+    high and the OLED is held in reset with its panel supply off). Nothing moves when `rst` falls, because the SoC is
     driving the same values by then. (The 3x4 submission drives `0xB9`,
     with RTS# on bit 5.)
 * `uio_out`: `[0]` cs_n[0], `[1]` io_out[0], `[2]` io_out[1], `[3]` sck,
@@ -429,7 +454,7 @@ characters masks interrupts for 87 µs each). **A sustained 115,200 stream
 into Linux is not carried without flow control**: n_tty costs about
 0.15-0.3 ms per character against 0.087 ms of arrival. Bare metal or FreeRTOS
 draining in the ISR (about 30 µs a character) carries it continuously. For
-sustained input, map RTS# to `uo_out[5]` (no SD card; RTS# is asserted while 2 or
+sustained input, map RTS# to `uo_out[5]` (pin 5 is then no chip select; RTS# is asserted while 2 or
 more entries are free and deasserts when 1 is left) or lower the baud rate; otherwise set the trigger to 1 byte
 (the sysfs `rx_trig_bytes` file only offers the 16550A table's 1/4/8/14, so
 the init script writes `1`: sysfs values 1-3 select FCR code 0, which is 1 byte
@@ -463,7 +488,7 @@ ignore writes.
 
 | Offset | Register |
 |---|---|
-| `0x00` | OUT (read/write). Bit *i* is the GPIO output *i*: it reaches `uo_out[i]` for pins 0-3, 5 and 6 (pin 5 is the SD CS# by default). Bits 4 and 7 are stored and read back but drive no pin: pin 4 is the UART's TX and pin 7 the audio's. **Reads return the GPIO outputs, not the pads**, since the pad is a pinmux flop after a mux. Bits 1 and 3 are the SPI engine's MOSI and SCK flops: with EN = 1 the SPI engine drives them and OUT writes to them are ignored. **Resets to `0xB9`.** (Bits 4 and 5 are real; the 3x4 design reads them as 0 and resets to `0x89`.) |
+| `0x00` | OUT (read/write). Bit *i* is the GPIO output *i*: it reaches `uo_out[i]` for pins 0-3, 5 and 6. Bits 4 and 7 are stored and read back but drive no pin: pin 4 is the UART's TX and pin 7 the audio's. **Reads return the GPIO outputs, not the pads**, since the pad is a pinmux flop after a mux. Bits 1 and 3 are the SPI engine's MOSI and SCK flops: with EN = 1 the SPI engine drives them and OUT writes to them are ignored. **Resets to `0xB9`.** (Bits 4 and 5 are real; the 3x4 design reads them as 0 and resets to `0x89`.) |
 | `0x04` | IN (read only). `ui_in[7:0]` through a two-flop synchroniser. |
 | `0x08` | reserved |
 | `0x0C` | SPICTL. Bit 0 EN (resets 0): 1 = the SPI engine owns `uo_out[1]` and `uo_out[3]`. Bit 8 BUSY (read only) = not TXE. |
@@ -476,8 +501,8 @@ ignore writes.
 
 Input-change interrupt (PLIC source 4, bare-metal and FreeRTOS): clear IN_IP, then set IN_IE; an edge seen
 while disabled stays pending and fires when its enable is set. With the gamepad Pmod fitted, `ui_in[4..6]`
-toggle every frame: leave IE[6:4] at 0 and use GPSTAT's interrupt (source 3). IE[1] is the SD card's MISO
-and toggles with every byte while the SD is in use: leave it 0 then. IE[3] is the UART RX pin: a start bit
+toggle every frame: leave IE[6:4] at 0 and use GPSTAT's interrupt (source 3). IE[1] is SPI MISO
+and toggles with every byte while a device drives it: leave it 0 then. IE[3] is the UART RX pin: a start bit
 is a falling edge, so it wakes a `wfi` on the first character's start bit (the byte arrives later: read it
 after the UART's own interrupt). Linux's gpio-mmio driver has no interrupt support, so Linux does not use it.
 
@@ -490,27 +515,30 @@ Linux never writes it. A reboot in the middle of an SD block leaves the card
 mid-transfer: boot code must clock `0xFF` with CS# low until the card returns
 `0xFF`, then send CMD0 (Linux's `mmc_spi` does the clocking).
 
-SD first: after power-up the card is in SD (native) mode, where it reads
-MOSI as its CMD line whatever its CS# says. OLED bytes can then form a valid
+An SD card on the shared bus needs care: after power-up the card is in SD
+(native) mode, where it reads MOSI as its CMD line whatever its CS# says.
+Bytes for another device (the OLED on the author's board) can then form a valid
 command frame (start bit, CRC7, end bit), and the card answers on that same
 wire against the chip's MOSI driver. So the flash loader, on every boot and
 before any other SPI traffic, clocks at least 74 cycles (10 bytes of `0xFF`)
-with both CS# high, then sends CMD0 with SD CS# low, which puts the card in
+with every CS# high, then sends CMD0 with SD CS# low, which puts the card in
 SPI mode. Linux's probe order cannot guarantee this, so it belongs to the
 loader.
 
 Linux uses the generic gpio-mmio driver: one output-only chip (`gpo`, OUT) and
 one input-only chip (`gpi`, IN), bit *i* = OUT or IN bit *i*
-(`docs/devicetree-4x4.dtsi`). The SPI chip selects are `cs-gpios = <&gpo 0 1>,
-<&gpo 5 1>` (OLED, SD, both active low).
+(`docs/devicetree-4x4.dtsi`). In the author's device tree the SPI chip selects
+are `cs-gpios = <&gpo 0 1>, <&gpo 5 1>` (OLED, SD, both active low); another
+board lists its own.
 
 ### 4. SPI controller (tiny_spi) at `0x1001_0020`
 
-A general SPI master for the SD card and the OLED on one bus, inside the GPIO
+A general SPI master: any number of devices share its bus, each with a chip
+select on a GPIO output. It sits inside the GPIO
 block (`src/spi.v`). Its registers have the semantics of OpenCores
 `tiny_spi`, so Linux's `drivers/spi/spi-oc-tiny.c` (compatible
 `opencores,tiny-spi-rtlsvn2`) drives it unchanged, polled, with the chip
-selects as `cs-gpios` on GPIO OUT (OLED CS# = bit 0, SD CS# = bit 5; D/C =
+selects as `cs-gpios` on GPIO OUT (on the author's board OLED CS# = bit 0, SD CS# = bit 5; D/C =
 bit 2 and RES# = bit 6 are `dc-gpios` / `reset-gpios`).
 
 | Offset | Register |
@@ -543,7 +571,8 @@ bit 2 and RES# = bit 6 are `dc-gpios` / `reset-gpios`).
   keeps 40 / 35 / 30 ns of margin for round trips of 20 / 25 / 30 ns (4T - 16 - R); at
   BAUD 1 it is +2 / -3 / -8 ns (2T - 16 - R): not usable on the board. Never use BAUD 0 to receive.
 * **Modes.** The driver writes CONTROL and BAUD before every transfer with
-  the mode of the last device set up, so run both devices in mode 3.
+  the mode of the last device set up, so run every device on the bus in the
+  same mode (mode 3 on the author's board).
 * Device tree: `baud-width = <8>` and `clock-frequency` are both required.
 * **Interrupt.** As tiny_spi: `irq = (TXR & txren) |
   (TXE & txeen)`, PLIC source 2. **The device tree leaves `interrupts` out**:
@@ -554,9 +583,20 @@ bit 2 and RES# = bit 6 are `dc-gpios` / `reset-gpios`).
   STATUS writes never wait; CONTROL, BAUD and the data registers have
   reset values.
 * A reset or reboot in the middle of A in mode 3 raises SCK on the same edge as
-  SD CS#; the frame is abandoned either way.
+  the CS# pins 0 and 5; the frame is abandoned either way.
 
-#### Board setup: SD card + OLED
+#### Other SPI devices
+
+Any SPI-mode device fits the same way: the bus on MOSI, SCK and MISO; its CS#
+and any D/C, reset or enable line on free GPIO outputs (pins 0, 2, 5 and 6;
+0 and 5 reset high); an interrupt line on a free `ui_in` (GPIO input-change
+interrupt, section 3). Examples: an ILI9341 TFT (CS#, D/C, RES#), a W5500
+Ethernet controller (CS#, RST#, INT# on a `ui_in`), an SD card on its own.
+Keep MISO unpulled (its DIP off) and run every device in one SPI mode. An SD
+card also needs the 74-clock and CMD0 start-up above. The software stack
+supports the OLED and the SD card today; drivers for others are welcome.
+
+#### Example: SD card + OLED (the author's board)
 
 * PmodMicroSD J1: 1 CS, 2 MOSI, 3 MISO, 4 SCK, 5/11 GND, 6/12 3V3, 7 DAT1,
   8 DAT2, 9 CD (confirm against Digilent's reference manual).
@@ -604,8 +644,8 @@ tree are in `docs/soc-architecture.md`, section "syscon". What faces the pins:
   `rst_n` rises. `uo_out` is `0x39` through it (the 3x4 design: `0xB9`), then follows the pin flops.
 * **Power-off** (`0x5555`, or `0x3333`): the same values held until `rst_n`.
   The QSPI pins stay released, so the Pmod's pull-ups deselect the flash and
-  both PSRAMs; `uo_out` stays `0x39` (UART idle, SD CS# high, the OLED in
-  reset with its panel supply off, audio low). The clock keeps running. Only `rst_n`
+  both PSRAMs; `uo_out` stays `0x39` (UART idle, pins 0 and 5 high, pin 6
+  low, audio low; on the author's board the OLED in reset with its panel supply off). The clock keeps running. Only `rst_n`
   wakes the chip.
 * **The strap** is read once, at the pin reset, and kept (see the wrapper
   section). The pin is GPIO afterwards.
@@ -766,8 +806,8 @@ bit `4i+3` reads 0 (so it can be `pinctrl-single` with 4-bit fields).
 | Pin | Legal codes | Meaning |
 |---|---|---|
 | 0-4 | 0 | the default of the map above (no alternate function) |
-| 5 | 0, 2 | 0 = SD CS# (GPIO OUT bit 5); 2 = UART RTS# |
-| 6 | 0, 4 | 0 = OLED RES# / VCCEN (GPIO OUT bit 6); 4 = PWM0 (**toggles the OLED's RES# and VCCEN boost enable**) |
+| 5 | 0, 2 | 0 = GPIO OUT bit 5 (SD CS# on the author's board); 2 = UART RTS# |
+| 6 | 0, 4 | 0 = GPIO OUT bit 6 (OLED RES# / VCCEN on the author's board); 4 = PWM0 (**on that board it toggles the OLED's RES# and VCCEN boost enable**) |
 | 7 | 0 | PWM1 always: the tone output, no code (every code reads 0) |
 
 The register is write-any-read-legal (WARL): a write of any code that is not
@@ -810,7 +850,7 @@ duties are in `docs/boot-contract-4x4.md`. No pin changes.
 ## Not building
 
 * **UART flow control as a default.** RTS# is a pinmux feature on
-  `uo_out[5]` only; the default map gives that pin to SD CS#, and RX relies
+  `uo_out[5]` only; the default map gives that pin to GPIO OUT bit 5, and RX relies
   on the 8-entry FIFO.
 * **Keypad:** the gamepad Pmod replaced it on `ui_in[4..6]`; no hardware scanner.
 * **The other Pmods:**
@@ -827,8 +867,8 @@ duties are in `docs/boot-contract-4x4.md`. No pin changes.
 
 1. **VCCEN tied to RES#:** confirm against the SSD1331 datasheet's power
    sequence.
-2. **RP2350 terminal:** UART1 without CTS is the default (GPIO38 carries SD
-   CS#); confirm the firmware that runs it does not enable CTS. Flow control
+2. **RP2350 terminal:** UART1 without CTS is the default (GPIO38 carries
+   `uo_out[5]`); confirm the firmware that runs it does not enable CTS. Flow control
    is for the RTS# mapping only.
 3. **Linux drivers:** no Linux boot has run; every driver contract is argued
    from source and checked as a device tree (`docs/alphaone-4x4.dts`, dtc and
