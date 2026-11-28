@@ -21,7 +21,7 @@ Checks reproduced from tb_tt_um.v: FINISH 0x5555; the cue code sequence; VALUE f
 | h5556 | 55.56 (MMCM /18) | 0 | 1d3229413769 | 0.673 / 0.046 |
 | h5882 | 58.82 (/17) | 0 | ac843002918a | 0.428 / 0.056 |
 | h625 | 62.5 (/16) | 0 | b13088fa2260 | 0.291 / 0.041 |
-| b0 | 52.63 | 0 | (see report) | (see report) |
+| b0 | 52.63 | 0 | 7f48c16c1846 | 1.074 / 0.045 |
 
 ## Clock headroom, Set 1 cfg0-3 (fw UART divisor 30 / 32 / 34)
 | freq | Set 1 | DDR_CAP mask |
