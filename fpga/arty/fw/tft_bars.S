@@ -1,4 +1,4 @@
-# Board-only: 1.8" 128x160 ST7735S TFT (SPI, RGB565), 8 vertical colour bars over the whole 132x162 frame memory, kept lit.
+# Board-only: 1.8" 128x160 ST7735S TFT (SPI, RGB565), 8 vertical colour bars over the 128x160 window, kept lit.
 # Pins (docs/pins-and-peripherals.md): uo_out[0] TFT CS#, [1] MOSI, [2] A0 (D/C), [3] SCK, [5] SD CS#, [6] TFT RESET.
 # GPIO OUT bit 5 (SD CS#) stays 1 in EVERY write below: the SD socket on the same bus never sees TFT traffic.
 # Bits: 0 CS#, 2 D/C, 3 SCK idle high (mode 3), 5 SD CS#, 6 RESET, 7 spare (kept 1).
@@ -7,7 +7,7 @@
 # SPI mode 3 (ST7735 samples on the rising edge), BAUD 4: SCK = clk/10 = 190 ns (tSCYCW >= 66 ns).
 #   RESET low 530 clk (~10 us), after RESET high 6315600 (120 ms), SWRESET/SLPOUT 7894500 (150 ms), DISPON 5263000 (100 ms),
 #   toggle 52630000 (1 s). Wraparound-safe wait (unsigned elapsed compare).
-# Sequence: reset, 0x01, 0x11, 0x3A 05, 0x36 00, 0x2A 0000 0083, 0x2B 0000 00A1, 0x2C + 132*162 px, 0x13, 0x29, MB_FRAME,
+# Sequence: reset, 0x01, 0x11, 0x3A 05, 0x36 00, 0x2A 0000 007F, 0x2B 0000 009F, 0x2C + 128*160 px, 0x13, 0x29, MB_FRAME,
 # then INVON 0x21 / INVOFF 0x20 once per second.
 #include "periph.h"
 #ifndef TFT_BAUD
@@ -87,15 +87,15 @@ _start:
     WAITC 7894500
     CMDP 0x3A, 0x05              # COLMOD RGB565
     CMDP 0x36, 0x00              # MADCTL
-    CMDP 0x2A, 0, 0, 0, 131      # CASET 0..131
-    CMDP 0x2B, 0, 0, 0, 161      # RASET 0..161
+    CMDP 0x2A, 0, 0, 0, 127      # CASET 0..127 (this panel runs the 128x160 frame-memory mode: a 132-wide window slanted the bars)
+    CMDP 0x2B, 0, 0, 0, 159      # RASET 0..159
     BUSYW
     OUT  0xE8
     li   a2, 0x2C                # RAMWR
     sw   a2, S_TXDATA(s1)
     BUSYW
     OUT  0xEC
-    li   s2, 162                 # rows
+    li   s2, 160                 # rows
 2:  la   s3, cols
     li   s4, 8                   # bars per row
 3:  lbu  t1, 0(s3)               # high byte
@@ -108,7 +108,7 @@ _start:
     addi s3, s3, 4
     addi s4, s4, -1
     bnez s4, 3b
-    addi s2, s2, -1              # 162 rows x 132 px
+    addi s2, s2, -1              # 160 rows x 128 px
     bnez s2, 2b
     BUSYW
     OUT  0xED
@@ -125,6 +125,6 @@ _start:
     j    5b
 
     .section .rodata
-cols:                            # RGB565 high, low, width, pad: red green blue white yellow cyan magenta black (17x4 + 16x4 = 132)
-    .byte 0xF8,0x00,17,0, 0x07,0xE0,17,0, 0x00,0x1F,17,0, 0xFF,0xFF,17,0
+cols:                            # RGB565 high, low, width, pad: red green blue white yellow cyan magenta black (16 x 8 = 128)
+    .byte 0xF8,0x00,16,0, 0x07,0xE0,16,0, 0x00,0x1F,16,0, 0xFF,0xFF,16,0
     .byte 0xFF,0xE0,16,0, 0x07,0xFF,16,0, 0xF8,0x1F,16,0, 0x00,0x00,16,0
