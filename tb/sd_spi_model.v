@@ -34,7 +34,9 @@
 //     token (0x04, "ECC failed") instead of data; +SD_RDCRC=<blk> a wrong CRC16 after that block's data (the high byte wrong on the 1st read of it, the low byte on the 2nd, alternating); +SD_WRRESP=<hex> the data response token of a write (0b CRC
 //     error, 0d write error; 05 default) and the block is then not stored; +SD_STATUS=<hex> the second byte
 //     of CMD13's R2; +SD_CMD8BAD an R7 that does not echo the check pattern; +SD_NO16 a CMD16 the card refuses.
-//     +SD_BUSY=<n> (above) keeps ACMD41 returning idle for n tries.
+//     +SD_BUSY=<n> (above) keeps ACMD41 returning idle for n tries. +SD_CMD0BAD=<n>: the first n CMD0s fail as
+//     on a card just powered or inserted (a real 16 GB SDHC card did it on the Arty): the 1st, 3rd, ... answer a
+//     glitch byte 0x3F in place of R1, the 2nd, 4th, ... nothing; the card stays out of idle until a good one.
 //   * capacity: +SD_BLKS=<n> sets the card's size in blocks (default: DISK_BLKS with a disk, else unbounded);
 //     CMD9 (SDHC/SDXC only) answers a CSD version 2 with C_SIZE = n / 1024 - 1, so 67108864 blocks is a 32 GB card;
 //     a read or write at or beyond n is refused (R1 0x40, an error unless +SD_EXPECT). +SD_SPARSE: the blocks
@@ -82,6 +84,7 @@ module sd_spi_model #(
     reg     ready = 1'b0;                   // out of idle (ACMD41 returned 0x00)
 
     integer sd_busy_n = 3, stuck = 0;
+    integer cmd0bad_n = 0, cmd0bad_k = 0;   // +SD_CMD0BAD, the bad CMD0s answered so far
     reg     sdsc = 1'b0, v1 = 1'b0;         // +SD_SDSC, +SD_V1
     integer rderr_blk = -1;                 // +SD_RDERR
     integer rdcrc_blk = -1;                 // +SD_RDCRC
@@ -103,6 +106,7 @@ module sd_spi_model #(
     initial begin : plusargs
         integer s;
         if ($value$plusargs("SD_BUSY=%d", sd_busy_n)) ;
+        if ($value$plusargs("SD_CMD0BAD=%d", cmd0bad_n)) ;
         v1   = $test$plusargs("SD_V1");
         if ($value$plusargs("SD_RDERR=%d", rderr_blk)) ;
         if ($value$plusargs("SD_RDCRC=%d", rdcrc_blk)) ;
@@ -302,7 +306,15 @@ module sd_spi_model #(
             if ((c == 0 || c == 8) && !crc_ok) r1 = r1 | 8'h08;
             if (stream && c != 12) begin stream = 1'b0; end
             case (c)
-                6'd0:  begin if (crc_ok) begin idle_st = 1'b1; ready = 1'b0; acmd41_n = 0; r1 = 8'h01; end push(r1, 1'b0); end
+                6'd0:  begin
+                    if (cmd0bad_k < cmd0bad_n) begin                // +SD_CMD0BAD
+                        if (cmd0bad_k % 2 == 0) push(8'h3F, 1'b0);
+                        cmd0bad_k = cmd0bad_k + 1;
+                    end else begin
+                        if (crc_ok) begin idle_st = 1'b1; ready = 1'b0; acmd41_n = 0; r1 = 8'h01; end
+                        push(r1, 1'b0);
+                    end
+                end
                 6'd8:  begin
                     if (v1) push(r1 | 8'h04, 1'b0);
                     else push(r1, 1'b0);
