@@ -214,3 +214,21 @@ The card was inserted fresh, then 25 runs back to back, with no clean sdtest bet
 | sw/sdtest after sd_reboot | FAIL init rc=1 |
 
 After sd_reboot (a reboot in the middle of a CMD17 at BAUD 255) the card is still streaming the block. 0x08 is byte 1 of block 5's formula. The 10 CMD0 tries clock out fewer bytes than the 512 + CRC left, so the next init fails (2/2). This also applies to Linux after a watchdog or soft reset during a read. Asked of the driver owner: CMD12, then about 600 bytes of 0xFF with CS# low and a busy wait, before each phase-walk pulse. Board rerun pending.
+
+### Rerun at b2b6993 (after a failed CMD0: CMD12, 600 x 0xFF and a busy wait with CS# low, then the phase-walk pulse; in sd.c and SD_CARD_INIT; 11-30 03:07-03:33; run dir ~/regr/fpga-arty/a1/tft/v4/, `seq4.sh`)
+
+The card was inserted at about 03:00 and nothing touched it until the first run. Then 34 runs back to back, with no clean sdtest between them:
+
+| test | result |
+|---|---|
+| sw/sdtest as the first init after insertion, sw/sdmulti, sw/sdbench | PASS (sdbench: read x1 88,004,278 clk 78 kB/s, read x8 81, write x1 90, write x8 82, FatFs 715,616,384 clk 77 kB/s, verify same=1) |
+| spi_mixed x3, variants A, B, C, D, F x2 | PASS all |
+| sd_init x2 | PASS (2048 bytes, 4 CRC16s, BAUD 2) |
+| sd_reboot (mid-CMD17 reboot), then sw/sdtest, x3 | PASS 3/3 (it failed at 21cdce5) |
+| sd_reboot, then spi_mixed, x3 | PASS 3/3 (failed at 21cdce5, R1 0x08) |
+| sd_reboot, then sd_init, x2 | PASS 2/2 |
+| sd_reboot as such | PASS 8/8 |
+| accba20 spi_mixed (single CMD0, control), then sw/sdtest, x2 | the control failed once (code 1) as expected; sdtest after it PASS 2/2 |
+| sd_cs, final sdtest | PASS |
+
+All 34 runs passed except the deliberate single-CMD0 control. Not covered: a card left waiting for a CMD25 token; and the one unexplained sd_init code 1 at 21cdce5 did not recur.
