@@ -320,6 +320,17 @@ run-sdmulti-all: sdmulti $(BUILD)/$(BENCH)/sim $(sdmulti_RUNDEP)
 	  python3 tools/check_run.py $(BUILD)/sdmulti/run-$$n.log sdmulti/expect-$$n.txt || exit 1; \
 	done; echo "sdmulti: all variants ok"
 
+# SD throughput in core clocks (sdbench/sdbench.c): single and 8-block reads and writes, and FatFs reading
+# DATA.BIN 64 times (1 MB). Built for the board as it is (make sdbench); make run-sdbench runs it on the
+# fat12 image. Not part of make check (about 950 M clocks, 710 M of them FatFs).
+sdbench_SRC    := sdbench/sdbench.c fatfs/diskio_sd.c common/sd.c $(FFB)/ff.c $(FFB)/ffunicode.c $(FFB)/ffsystem.c
+sdbench_CFLAGS := -I$(FFB) -Wno-format -Wno-error
+sdbench_RUNDEP := $(BUILD)/fatfs/disk-fat12.hex
+sdbench_RUNARGS := +SD_IMAGE=$(BUILD)/fatfs/disk-fat12.hex
+$(BUILD)/sdbench/sdbench.elf: $(FFB)/ff.c
+$(eval $(call PAYLOAD,sdbench))
+.PHONY: sdbench run-sdbench
+
 # ── everything ──────────────────────────────────────────────────────────────
 # make check runs every test of the ladder on the bench (about 25 minutes of Verilator on one core): the
 # runs one after the other, each checking its own expect file, then the damaged-image and timing-matrix
