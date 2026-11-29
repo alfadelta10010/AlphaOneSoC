@@ -196,3 +196,21 @@ Verify of the 128 written blocks (15558144..15558271, half the card) same=1 and 
 | G: sw/sdtest with TFT RESET high 200 ms before sd_init | sd.c as is | PASS 2/2 |
 
 The sim (tb_soc_periph with a probe on the SD pins) shows no runt or stray SCK edge in any of these: SCK and MOSI come from flops, and a CONTROL or EN write sets SCK to CPOL. So the cause is the card's response to CS#-high clocks, possibly with ringing on the jumper wires, and not the SoC. Fix in progress (driver owner): after each failed CMD0, one GPIO SCK pulse with every CS# high, so 10 tries walk through all 8 bit phases. It goes in sd.c and in spi_drv's SD_CARD_INIT. Board rerun pending.
+
+### Rerun at 21cdce5 (CMD0 phase walk: one GPIO SCK pulse with every CS# high between up to 10 CMD0 tries, in sd.c and SD_CARD_INIT; 11-30 00:13-00:32; run dir ~/regr/fpga-arty/a1/tft/v3/, `seq3.sh`)
+
+The card was inserted fresh, then 25 runs back to back, with no clean sdtest between them:
+
+| test | result |
+|---|---|
+| sw/sdtest as the first init after insertion, sw/sdmulti, sw/sdbench | PASS (sdbench numbers as at accba20: read 78/81 kB/s, write 90/82, FatFs 77) |
+| spi_mixed | **PASS 3/3** (1 in 8 at accba20) |
+| variants A, B, C, D, F x2 (rebuilt on 21cdce5's tests/soc) | PASS all |
+| sd_reboot | PASS 2/2 |
+| sd_cs | PASS |
+| sw/sdtest after the accba20 spi_mixed (single CMD0; 2 of 3 left the card out of step, R1 0x7F) | PASS 3/3 |
+| sd_init, right after varD passed | FAIL code 1 (no R1 in 10 tries); cause unknown |
+| spi_mixed after sd_reboot | FAIL code 2, R1 0x08 |
+| sw/sdtest after sd_reboot | FAIL init rc=1 |
+
+After sd_reboot (a reboot in the middle of a CMD17 at BAUD 255) the card is still streaming the block. 0x08 is byte 1 of block 5's formula. The 10 CMD0 tries clock out fewer bytes than the 512 + CRC left, so the next init fails (2/2). This also applies to Linux after a watchdog or soft reset during a read. Asked of the driver owner: CMD12, then about 600 bytes of 0xFF with CS# low and a busy wait, before each phase-walk pulse. Board rerun pending.
