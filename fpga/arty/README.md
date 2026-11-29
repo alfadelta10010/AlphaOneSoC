@@ -138,3 +138,21 @@ Images were built from sw/ of 7b2c239 (before da771b5, which only touches sd.c/s
 **4. memsoak** (`fw/memsoak.c`, `memsoak.mk`, `padflash.py`; flash image padded to 1 MB, host CRC32 0xa023aad9): per pass march C- (word), xorshift^address (write, ascending read, descending neighbour check), byte lanes, halfword lanes over [0x80002000, 0x80FFE000), CRC32 of 1 MB of flash through XIP; mode = pass & 3 toggles instruction cache (CACHE_CTL) and flash streaming (QSPI_CFG bit 0). Excluded: the program (8 KB) and 8 KB of stack. Data accesses are never cached (the cache is an instruction cache). Logic checked in the sim (small window, crc matches). 30 min run (first build, where mode 0 = cache off): 4 passes, all err 0, crc a023aad9 each time: cache off/stream as booted 506 s, cache on 118 s, cache off/stream off 506 s, cache on/stream off 118 s (run `ms1`, 1561 s). Not covered: no error injection test of the checker (sim has no fault model), the program's own 8 KB, DDR mode. The final firmware (cache on first, full range every pass) is run as `ms2`; overnight: `c1-ms1.sh`-style slices of <= 30 min under the lock.
 
 **Overnight 11-28/29** (`c1/night.sh`, bitstream fA; log `c1/night.log`): Linux with the cache off (`lx0/flash.bin`), soak 3600 s, 27 rounds, err 0, no oops/panic/alloc failure in dmesg, console alive (LXRUN DONE, EXIT 0). memsoak (final firmware, full range every pass): 22 runs of 1560 s (`ms2`, `ms10`..`ms30`, 20:22 to 07:11), **110 passes, err 0 in every pass**, flash crc a023aad9 every pass.
+
+## TFT + SD card (11-29; bitstream fA; 1.8" ST7735S 128x160 module with an SD socket, jumper wires, VCC 3V3 with the module's regulator bypassed; run dirs ~/regr/fpga-arty/a1/tft/)
+
+Pins as the OLED + SD setup: TFT CS# uo_out[0], MOSI uo_out[1] (TFT SDA + SD MOSI), A0 uo_out[2], SCK uo_out[3] (both), SD CS# uo_out[5], TFT RESET uo_out[6], SD MISO ui_in[1]. The OLED is unplugged (same pins).
+
+| test | result |
+|---|---|
+| `fw/tft_bars.S` | bars correct, order correct, inverse toggle (user, visual). The panel runs the 128x160 frame-memory mode: a 132-wide window slanted the bars (fixed in 354341a) |
+| sw/sdtest (16 GB SDHC, 31,116,288 blocks) | PASS x2 (+2 timed runs): writes at 5000, 8191, 4194309, 8388613 and the last block read back match=1; "rx baud 1" at init and at the end |
+| sw/sdmulti | PASS (lines as expect-big32g / expect-sdhc) |
+| sw/fatfs (card written with `sw/tools/mkdisk.sh ... mbr`, FAT16 in partition 1) | PASS: mounted FAT16, all files read, OUT.BIN 3000 B written + read back, edge cases ok |
+| sd_cs (b52b, bench.py) | PASS |
+| sd_reboot | FAIL code 4 on a real card: tests/soc/spi_drv.S SD_CARD_INIT sends CMD8 right after CMD0's R1 with no 0xFF gap; the card returns FF FF FF FF as R7 (the bench model accepts it). Test-code issue, reported to the driver owner |
+| sd_init, spi_mixed | not run: they compare read data against the SD model's formula image (model-only) |
+
+**First init after power-up / insertion fails, 3/3:** sdtest "init rc=1" (CMD0 R1 != 0x01) and fatfs "f_mount = 3"; the next run passes every time. `fw/sd_diag.S` after a failure: idle MISO high, CMD0 answered "bf 01 ff ..". sw/common/sd.c tries CMD0 once; reported (CMD0 retry suggested). Software only.
+
+Old vs new driver (096e7f3 vs da771b5 sd.c) on this card: sdtest and sdmulti host-timed totals equal within 1 %; host timestamps are too coarse (FTDI/capture bursts) and the card's access and busy times dominate these short tests, so the driver's BAUD 1 data path is not visible here; a cycle-counted throughput test is needed.
