@@ -30,6 +30,10 @@
 #ifndef SD_TX_BAUD
 #define SD_TX_BAUD      1u
 #endif
+/* CMD0 is sent up to SD_CMD0_TRIES times, with 80 clocks (CS# high) between tries: a card just powered or
+ * inserted can answer the first CMD0 with a glitch byte or not at all (a 16 GB SDHC card on the Arty, 3 of 3
+ * first runs), as most drivers allow for. */
+#define SD_CMD0_TRIES   10
 
 int sd_sdhc;
 uint32_t sd_blocks;                     /* the card's size in blocks from its CSD (version 2 only); 0 = not known */
@@ -96,11 +100,17 @@ int sd_init(void)
     cs_high();
     xfer(0xFF);
 
-    cs_low();
-    r = cmd(0, 0, 0x95);
-    cs_high();
-    if (r != 0x01)
-        return 1;
+    for (int i = 0; ; i++) {
+        cs_low();
+        r = cmd(0, 0, 0x95);
+        cs_high();
+        if (r == 0x01)
+            break;
+        if (i == SD_CMD0_TRIES - 1)
+            return 1;
+        for (int j = 0; j < 10; j++)
+            xfer(0xFF);
+    }
     xfer(0xFF);
     cs_low();
     r = cmd(8, 0x1AA, 0x87);

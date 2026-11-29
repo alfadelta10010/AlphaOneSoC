@@ -293,7 +293,7 @@ SDTESTS := sdhc: sdsc:+SD_SDSC v1:+SD_V1 rderr:+SD_RDERR=123 wrerr:+SD_WRRESP=0d
            staterr:+SD_STATUS=01 absent:+SD_ABSENT stuck:+SD_STUCK_DO never:+SD_BUSY=5000 \
            slow:+SD_BUSY=1500 cmd8bad:+SD_CMD8BAD no16:+SD_SDSC,+SD_NO16 \
            big32g:+SD_SPARSE,+SD_BLKS=67108864 big1t:+SD_SPARSE,+SD_BLKS=2147483648 rdcrc:+SD_RDCRC=123 sdscbig:+SD_SDSC,+SD_SPARSE,+SD_BLKS=4194304 \
-           rt50:+SD_RT=50
+           rt50:+SD_RT=50 cmd0bad:+SD_CMD0BAD=9 cmd0never:+SD_CMD0BAD=10
 .PHONY: run-sdtest-all
 run-sdtest-all: sdtest $(BUILD)/$(BENCH)/sim $(sdtest_RUNDEP)
 	@for v in $(SDTESTS); do n=$${v%%:*}; a=$$(echo "$${v#*:}" | tr ',' ' '); \
