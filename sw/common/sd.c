@@ -30,9 +30,12 @@
 #ifndef SD_TX_BAUD
 #define SD_TX_BAUD      1u
 #endif
-/* CMD0 is sent up to SD_CMD0_TRIES times, with 80 clocks (CS# high) between tries: a card just powered or
- * inserted can answer the first CMD0 with a glitch byte or not at all (a 16 GB SDHC card on the Arty, 3 of 3
- * first runs), as most drivers allow for. */
+/* CMD0 is sent up to SD_CMD0_TRIES times: a card just powered or inserted can answer the first CMD0 with a
+ * glitch byte or not at all (a 16 GB SDHC card on the Arty, 3 of 3 first runs), as most drivers allow for. That
+ * card's bad answers (0x3F, 0x7F, 0x2F) were R1s read 5, 6 and 3 bits out of step, and once out of step it
+ * stayed so for every CMD0 (whole bytes keep the step): it frames commands on its own count of SCK rises, which
+ * a CS# edge does not restart. So between tries one SCK pulse goes out with every CS# high (sck_pulse), which
+ * moves the card's count by one bit: 8 tries see every step. Then 80 clocks with CS# high. */
 #define SD_CMD0_TRIES   10
 
 int sd_sdhc;
@@ -43,6 +46,29 @@ int sd_rx_baud = SD_DATA_BAUD;          /* the BAUD a read block's data runs at 
 
 static void cs_low(void)  { SPI(GPIO_OUT) &= ~GPIO_SD_CS; }
 static void cs_high(void) { SPI(GPIO_OUT) |= GPIO_SD_CS; }
+
+/* One SCK pulse with every CS# high and MOSI high, from the GPIO side: with EN = 0, OUT bits 3 and 1 drive the
+ * SCK and MOSI pin flops (src/gpio.v). Clearing EN leaves SCK at its idle level 1 and setting it again puts SCK
+ * at CPOL = 1, so neither makes an edge; each level lasts about 5 us, an identification-speed clock. */
+#define OUT_MOSI 0x02u
+#define OUT_SCK  0x08u
+static void pulse_wait(void)
+{
+    uint32_t t = (uint32_t)mtime_read();
+    while ((uint32_t)mtime_read() - t < CLK_HZ / 200000u)
+        ;
+}
+static void sck_pulse(void)
+{
+    SPI(GPIO_SPICTL) = 0;
+    SPI(GPIO_OUT) |= OUT_SCK | OUT_MOSI;
+    pulse_wait();
+    SPI(GPIO_OUT) &= ~OUT_SCK;
+    pulse_wait();
+    SPI(GPIO_OUT) |= OUT_SCK;
+    pulse_wait();
+    SPI(GPIO_SPICTL) = 1;
+}
 
 static uint8_t xfer(uint8_t b)
 {
@@ -108,6 +134,7 @@ int sd_init(void)
             break;
         if (i == SD_CMD0_TRIES - 1)
             return 1;
+        sck_pulse();
         for (int j = 0; j < 10; j++)
             xfer(0xFF);
     }
