@@ -35,7 +35,9 @@
  * card's bad answers (0x3F, 0x7F, 0x2F) were R1s read 5, 6 and 3 bits out of step, and once out of step it
  * stayed so for every CMD0 (whole bytes keep the step): it frames commands on its own count of SCK rises, which
  * a CS# edge does not restart. So between tries one SCK pulse goes out with every CS# high (sck_pulse), which
- * moves the card's count by one bit: 8 tries see every step. Then 80 clocks with CS# high. */
+ * moves the card's count by one bit: 8 tries see every step. Then 80 clocks with CS# high. Before the pulse, with
+ * CS# still low, drain() takes a card out of a transfer a reset left running (a reboot in the middle of a CMD17 at
+ * BAUD 255 on the Arty: the next sd_init read that block's data in place of every R1). */
 #define SD_CMD0_TRIES   10
 
 int sd_sdhc;
@@ -76,6 +78,25 @@ static uint8_t xfer(uint8_t b)
     while (!(SPI(GPIO_STATUS) & 1))
         ;
     return SPI(GPIO_RXDATA) & 0xFF;
+}
+
+/* After a failed CMD0, CS# low: CMD12 (it stops a CMD18 stream; a card not in one ignores it or answers an
+ * illegal command), 600 bytes of 0xFF (the rest of a block being read, N_AC + token + 512 + CRC16, or the
+ * tail of one being written, and the CMD12 stuff byte and R1), then 0xFF until the card returns 0xFF (the busy
+ * of CMD12 or of a write), at most 250 ms. The loop before the first CMD0 (rule 5) stops at the first 0xFF, and
+ * a read has 0xFF bytes before its token. */
+static void drain(void)
+{
+    xfer(0xFF);
+    xfer(0x40 | 12);
+    for (int i = 0; i < 4; i++)
+        xfer(0x00);
+    xfer(0x61);                          /* CRC7 of CMD12 with argument 0 */
+    for (int i = 0; i < 600; i++)
+        xfer(0xFF);
+    uint32_t t = (uint32_t)mtime_read();
+    while (xfer(0xFF) != 0xFF && (uint32_t)mtime_read() - t < CLK_HZ / 4u)
+        ;
 }
 
 /* A command and its R1 (the first byte with bit 7 clear), CS# left low. */
@@ -129,6 +150,8 @@ int sd_init(void)
     for (int i = 0; ; i++) {
         cs_low();
         r = cmd(0, 0, 0x95);
+        if (r != 0x01 && i < SD_CMD0_TRIES - 1)
+            drain();
         cs_high();
         if (r == 0x01)
             break;
