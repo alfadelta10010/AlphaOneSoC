@@ -115,7 +115,10 @@ spi_tx:                                /* a0 = tx, a2 = len >= 1 */
 /* ---- SD layer (all with CS# held low by the caller) ---- */
 sd_cmd:                                /* a0 = cmd, a1 = arg, a2 = crc byte */
     mv   s10, ra
-    ori  a0, a0, 0x40
+    mv   t3, a0
+    li   a0, 0xFF                      /* N_RC: at least one 0xFF byte between a response and the next */
+    jal  ra, spi_byte                  /* command; a real card ignores a command sent right after its R1 */
+    ori  a0, t3, 0x40                  /* (it answered CMD8 with an R7 of FF FF FF FF) */
     jal  ra, spi_byte
     srli a0, a1, 24
     jal  ra, spi_byte
