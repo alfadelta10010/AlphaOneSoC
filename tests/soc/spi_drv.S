@@ -150,6 +150,18 @@ sd_r1:                                 /* a3 = timeout fail code; returns R1 in 
 2:  mv   ra, s10
     ret
 
+sd_r1_try:                             /* as sd_r1, but a timeout returns the last byte (bit 7 set) */
+    mv   s10, ra
+    li   s9, 16
+1:  li   a0, 0xFF
+    jal  ra, spi_byte
+    andi t2, a0, 0x80
+    beqz t2, 2f
+    addi s9, s9, -1
+    bnez s9, 1b
+2:  mv   ra, s10
+    ret
+
 sd_token:                              /* a3 = fail code: clock 0xFF until 0xFE (<= 2000 bytes) */
     mv   s10, ra
     li   s9, 2000
@@ -335,7 +347,11 @@ sd_write_block:                        /* a0 = L, a1 = xor mask; after the CMD24
     mv   ra, s8
     ret
 
-/* power-up to ready: 80 clocks, CMD0, CMD8, ACMD41, CMD58; leaves CS# low at BAUD `\baud` */
+/* power-up to ready: 80 clocks, CMD0, CMD8, ACMD41, CMD58; leaves CS# low at BAUD `\baud`.
+ * CMD0 up to 10 times, as sw/common/sd.c: a card can frame commands bits out of step with ours (a 16 GB SDHC
+ * card on the Arty answered 0x7F and 0x2F, R1s read 6 and 3 bits off), so between tries one SCK pulse goes out
+ * from the GPIO side with every CS# high (EN = 0: OUT bits 3 and 1 drive SCK and MOSI), which moves the
+ * card's count by one bit, then 80 clocks. The last try fails 01 (no R1) or 02 (an R1 other than 01). */
 .macro SD_CARD_INIT baud
     li   t0, BAUD_ID
     sw   t0, S_BAUD(s1)
@@ -348,13 +364,38 @@ sd_write_block:                        /* a0 = L, a1 = xor mask; after the CMD24
     li   a2, 10
     jal  ra, spi_tx                    /* 80 clocks with CS# high and DI high */
     OUTW OUT_SD_SEL
-    li   a0, 0
+    li   s2, 10                        /* CMD0 tries */
+3:  li   a0, 0
     li   a1, 0
     li   a2, 0x95
     jal  ra, sd_cmd
-    li   a3, 0x01
-    jal  ra, sd_r1
-    CHECK a0, 0x01, 0x02
+    jal  ra, sd_r1_try
+    li   t0, 0x01
+    beq  a0, t0, 4f
+    addi s2, s2, -1
+    bnez s2, 2f
+    mv   a7, a0
+    li   a6, 0x01
+    andi t0, a0, 0x80
+    bnez t0, 1f
+    li   a6, 0x02
+1:  j    test_fail
+2:  OUTW OUT_DESEL
+    sw   zero, G_CTRL(s1)              /* EN 0: SCK stays at its idle level 1 */
+    OUTW (OUT_DESEL|0x0A)              /* SCK and MOSI high from OUT */
+    DELAY 263
+    OUTW OUT_DESEL                     /* SCK low (bit 3 clear) */
+    DELAY 263
+    OUTW (OUT_DESEL|0x0A)              /* SCK high: the one rising edge */
+    DELAY 263
+    li   t0, 1
+    sw   t0, G_CTRL(s1)                /* EN with every CS# high: SCK at CPOL = 1, where it is */
+    la   a0, ffbuf
+    li   a2, 10
+    jal  ra, spi_tx                    /* 80 clocks with CS# high */
+    OUTW OUT_SD_SEL
+    j    3b
+4:
     li   a0, 8
     li   a1, 0x1AA
     li   a2, 0x87

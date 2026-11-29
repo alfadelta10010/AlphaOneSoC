@@ -93,6 +93,7 @@ module tb_soc_periph;
         .dc(pd[2]), .res_n(pd[6]));
     // SD card on CS# uo[5] (GPIO OUT bit 5), SCK uo[3], MOSI uo[1], DO -> gpio_in[1] with a pull-up
     reg     sd_used = 1'b0, sd_fitted = 1'b0, sd_ev = 1'b0, expect_fail = 1'b0;
+    reg     is_mixed = 1'b0;                // tests/soc/spi_mixed.S: +TEST=spi_mixed, or spi_mixed_skew (the same program, +SD_SKEW)
     tri1    sd_do_c;
     reg     do_d = 1'b1;
     sd_spi_model sd (.fitted(sd_fitted), .cs_n(pd[5]), .sck(pd[3]), .di(pd[1]),
@@ -559,7 +560,7 @@ module tb_soc_periph;
                 push_oled(1'b0, 8'hAF);
                 push_oled(1'b0, 8'hE3);
             end
-            if (test == "spi_mixed") begin
+            if (is_mixed) begin
                 // tests/soc/spi_mixed.S: 12 commands, then 64 pixels twice, pixel i = (5 i + 0x21) & 0xFF
                 {init[0], init[1], init[2], init[3], init[4], init[5], init[6], init[7]} =
                     {8'hAE, 8'hA0, 8'h72, 8'hA1, 8'h00, 8'hA2, 8'h00, 8'hA4};
@@ -582,7 +583,7 @@ module tb_soc_periph;
     task automatic sd_checks;
         begin
             if ($value$plusargs("SD_BUSY=%d", sd_busy)) ;
-            if (test == "spi_mixed") begin
+            if (is_mixed) begin
                 exp_cmds = 12 + 2 * (sd_busy - 3);
                 if (sd.n_rd_blk != 1 || sd.n_wr_blk != 0) fail("spi_mixed: want 1 block read, 0 written");
                 if (n_sdv != 2 || sdv[0] != 140 || sdv[1] != 512) fail("spi_mixed: the program's report is not {140 OLED bytes, 512 bytes checked}");
@@ -613,7 +614,8 @@ module tb_soc_periph;
     initial begin
         if (!$value$plusargs("TEST=%s", test)) test = "";
         is_rb = (test == "sd_reboot_a") || (test == "sd_reboot_b");
-        sd_used = ((test.len() >= 3 && test.substr(0, 2) == "sd_") && test != "sd_cs") || test == "spi_mixed";
+        is_mixed = (test == "spi_mixed") || (test == "spi_mixed_skew");
+        sd_used = ((test.len() >= 3 && test.substr(0, 2) == "sd_") && test != "sd_cs") || is_mixed;
         if ($value$plusargs("UART_FLOW=%d", k)) cts_pin = (k != 0);
         if (test == "pinmux") cts_pin = 1'b1;
         if (cts_pin) rp.set_flow(1'b1);
@@ -627,7 +629,7 @@ module tb_soc_periph;
         if ($value$plusargs("RT_OUT=%f", rt_out)) ;
         if ($value$plusargs("RT_IN=%f", rt_in)) ;
         if (!$value$plusargs("MAX_CYCLES=%d", max_cycles)) max_cycles = sd_used ? 150_000_000 : (test == "audio") ? 8_000_000 : 3_000_000;   // audio.S: 11 tones, 3.9 M clocks
-        if (test == "oled_spi" || test == "spi_mixed") oled_fitted = 1'b1;
+        if (test == "oled_spi" || is_mixed) oled_fitted = 1'b1;
         if (test == "keypad")   kp_fitted = 1'b1;
         setup_oled;
         repeat (10) @(posedge clk);
