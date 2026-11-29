@@ -50,7 +50,11 @@
 // CS# low before the power-up clocks; an SCK period < 2.5 us before the card
 // is ready or < 40 ns after; a level < 10 ns; DI setup/hold around a rising SCK
 // less than T_ISU/T_IH; SCK not at the idle level (1) at a CS# edge; CS# rising
-// off a byte boundary; a command while busy; a bad start or end bit.
+// off a byte boundary; a command while busy; a bad start or end bit; a command
+// whose start byte comes during a response byte or in the byte right after one
+// (no N_RC 0xFF byte between a response and the next command; CMD12, which stops
+// a CMD18 stream, excepted): a real card ignores that command, and so does the
+// model (no response).
 //
 // Races: a CS# edge and an SCK edge at the same timestamp are counted in
 // n_race, never as an SCK edge; the comparison is on time stamps, not event
@@ -222,6 +226,7 @@ module sd_spi_model #(
         end
     endtask
     reg [7:0] tx_cur = 8'hFF;
+    reg       out_k = 1'b0, out_km1 = 1'b0; // this byte / the one before on DO was a queued byte other than 0xFF
     integer   tb_idx = 7;
     integer   rd_done = 0;                  // read blocks fully clocked out
     integer   oi;
@@ -233,6 +238,8 @@ module sd_spi_model #(
                     oor_pos = qt; push(8'h08, 1'b0); stream = 1'b0;
                 end else begin push_block(stream_blk); stream_blk = stream_blk + 1; end
             end
+            out_km1 = out_k;
+            out_k = (qh != qt) && (txq[qh % 4096] != 8'hFF);
             if (qh == qt) tx_cur = 8'hFF;
             else begin
                 tx_cur = txq[qh % 4096];
@@ -271,6 +278,7 @@ module sd_spi_model #(
     reg [2:0]  rxs = RX_IDLE;
     reg [7:0]  fr [0:5];
     integer    nfr = 0, wcnt = 0, wbusy = 0;
+    reg        nrc_bad = 1'b0;               // the command being received broke N_RC: it is ignored
     reg [31:0] wblk = 0;
     reg        wmulti = 1'b0;                // CMD25 running: blocks follow tokens 0xFC until 0xFD
     reg        idle_st = 1'b0, app = 1'b0, pwr = 1'b0;
@@ -388,7 +396,11 @@ module sd_spi_model #(
         begin
             case (rxs)
                 RX_IDLE: begin
-                    if (b[7:6] == 2'b01) begin fr[0] = b; nfr = 1; rxs = RX_ARG; end
+                    if (b[7:6] == 2'b01) begin
+                        fr[0] = b; nfr = 1; rxs = RX_ARG;
+                        nrc_bad = (out_k || out_km1) && b[5:0] != 6'd12;
+                        if (nrc_bad) err("command with no 0xFF byte after a response");
+                    end
                     else if (b != 8'hFF) err("bad start byte");
                 end
                 RX_ARG: begin
@@ -396,7 +408,7 @@ module sd_spi_model #(
                     if (nfr == 6) begin
                         if (fr[5][0] !== 1'b1) err("command end bit not 1");
                         rxs = RX_IDLE;
-                        exec_cmd;
+                        if (!nrc_bad) exec_cmd;
                     end
                 end
                 W_TOKEN: begin
@@ -504,6 +516,7 @@ module sd_spi_model #(
         else if (sck !== 1'b1) err("SCK not at the idle level at a CS# edge");
         if (fell) begin
             bcnt = 0; rxs = (rxs == W_TOKEN || rxs == W_DATA || rxs == W_CRC) ? rxs : RX_IDLE;
+            out_k = 1'b0;                   // the clocks with CS# high count as N_RC
             pop;
             present_next;
         end else begin
