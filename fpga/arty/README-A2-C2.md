@@ -27,5 +27,7 @@ Checks reproduced from tb_tt_um.v: FINISH 0x5555; the cue code sequence; VALUE f
 | freq | Set 1 | DDR_CAP mask |
 |---|---|---|
 | 55.56 | ALL PASS x4, 0 non-INFO diff | 0x6, cap 2 |
-| 58.82 | see the report (board lock held by C1's soak at the time) | |
-| 62.5 | see the report | |
+| 58.82 | ALL PASS x4, 0 non-INFO diff | 0x6, cap 2 |
+| 62.5 | ALL PASS x4, 0 non-INFO diff | 0x6, cap 2 |
+
+b0 (BENCH=0, 52.63 MHz) Set 1 cfg0-3: ALL PASS x4, 0 non-INFO diff, 0x6 / cap 2. No failing frequency up to 62.5 MHz (the highest built). Run log: sandbox `~/regr/fpga-arty/a1/c2/queue.log` (11-28 19:19).
