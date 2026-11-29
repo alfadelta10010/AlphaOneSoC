@@ -41,6 +41,10 @@
 //     commands on that count, starting k bits out of step with the host (as a 16 GB SDHC card seemed to on the
 //     Arty, whose R1s came back shifted after one SCK pulse with CS# high); out of step it misreads every
 //     command and answers nothing, and each SCK rise with CS# high moves k by one (whole bytes keep it).
+//     +SD_LEFT=<n>: a card a reset left in the middle of a read (sd_reboot on the Arty: the next init read block
+//     5's data in place of every R1): ready, not idle, 1 = in a CMD17 of block 5 (from its N_AC bytes), which
+//     ignores every command until the block is clocked out, 2 = in a CMD18 stream from block 5, which takes only
+//     CMD12. The commands ignored are not errors; the transfer is not counted in n_cmd or n_rd_blk.
 //   * capacity: +SD_BLKS=<n> sets the card's size in blocks (default: DISK_BLKS with a disk, else unbounded);
 //     CMD9 (SDHC/SDXC only) answers a CSD version 2 with C_SIZE = n / 1024 - 1, so 67108864 blocks is a 32 GB card;
 //     a read or write at or beyond n is refused (R1 0x40, an error unless +SD_EXPECT). +SD_SPARSE: the blocks
@@ -92,6 +96,8 @@ module sd_spi_model #(
     integer skew = -1;                      // +SD_SKEW: bits out of step (0 = in step); -1 = a card that ignores SCK with CS# high
     integer n_skewed = 0;                   // commands misread out of step
     reg     skew_said = 1'b0;
+    integer left = 0;                       // +SD_LEFT
+    reg     left_on = 1'b0;                 // the transfer +SD_LEFT left is still running
     reg     sdsc = 1'b0, v1 = 1'b0;         // +SD_SDSC, +SD_V1
     integer rderr_blk = -1;                 // +SD_RDERR
     integer rdcrc_blk = -1;                 // +SD_RDCRC
@@ -115,6 +121,7 @@ module sd_spi_model #(
         if ($value$plusargs("SD_BUSY=%d", sd_busy_n)) ;
         if ($value$plusargs("SD_CMD0BAD=%d", cmd0bad_n)) ;
         if ($value$plusargs("SD_SKEW=%d", skew)) skew = skew % 8;
+        if ($value$plusargs("SD_LEFT=%d", left)) ;
         v1   = $test$plusargs("SD_V1");
         if ($value$plusargs("SD_RDERR=%d", rderr_blk)) ;
         if ($value$plusargs("SD_RDCRC=%d", rdcrc_blk)) ;
@@ -221,7 +228,7 @@ module sd_spi_model #(
                 rdcrc_n = rdcrc_n + 1;
             end
             push(c[15:8], 1'b0); push(c[7:0], 1'b0);
-            crc_end_pos[n_ce % 8] = qt - 1; n_ce = n_ce + 1;
+            if (!left_on) begin crc_end_pos[n_ce % 8] = qt - 1; n_ce = n_ce + 1; end
             end
         end
     endtask
@@ -264,6 +271,10 @@ module sd_spi_model #(
                 end
                 if (oor_pos == qh) begin err("CMD18 stream ran past the end of the card"); oor_pos = -1; end
                 qh = qh + 1;
+                if (left_on && left == 1 && qh == qt) begin
+                    left_on = 1'b0;
+                    $display("sd_spi_model: the left CMD17 read clocked out");
+                end
             end
             tb_idx = 7;
         end
@@ -296,6 +307,14 @@ module sd_spi_model #(
     reg        wmulti = 1'b0;                // CMD25 running: blocks follow tokens 0xFC until 0xFD
     reg        idle_st = 1'b0, app = 1'b0, pwr = 1'b0;
     integer    acmd41_n = 0, pu_cnt = 0;
+    initial begin : left_setup               // +SD_LEFT, after the plusargs and the bench's use_disk (time 0)
+        #2;
+        if (left == 1 || left == 2) begin
+            pwr = 1'b1; ready = 1'b1; idle_st = 1'b0; left_on = 1'b1;
+            if (left == 1) push_block(5);
+            else begin stream = 1'b1; stream_blk = 5; end
+        end
+    end
     reg [7:0]  wbuf [0:511];
     reg [15:0] wcrc;
 
@@ -303,7 +322,7 @@ module sd_spi_model #(
         reg [5:0] c; reg [31:0] arg; reg [6:0] k7; reg [7:0] r1; integer i, ncr, na, tmp; reg crc_ok; reg was_app;
         begin
             c = fr[0][5:0]; arg = {fr[1], fr[2], fr[3], fr[4]};
-            n_cmd = n_cmd + 1;
+            if (!left_on) n_cmd = n_cmd + 1;
             k7 = 7'h00;
             for (i = 0; i < 5; i = i + 1) k7 = crc7_up(k7, fr[i]);
             crc_ok = (k7 == fr[5][7:1]);
@@ -388,6 +407,10 @@ module sd_spi_model #(
                 6'd12: begin
                     // abandon the stream; a stuff byte, R1b, busy
                     qh = qt; stream = 1'b0; oor_pos = -1;
+                    if (left_on) begin
+                        left_on = 1'b0;
+                        $display("sd_spi_model: the left CMD18 stream stopped by CMD12");
+                    end
                     push(8'h3C, 1'b0);                         // the stuff byte is not 0xFF, nor an R1: the host must discard it
                     na = rn(8);
                     for (i = 0; i < na; i = i + 1) push(8'hFF, 1'b0);   // the R1 comes up to 7 bytes later: the host must poll for it
@@ -420,7 +443,8 @@ module sd_spi_model #(
                     if (b[7:6] == 2'b01) begin
                         fr[0] = b; nfr = 1; rxs = RX_ARG;
                         nrc_bad = (out_k || out_km1) && b[5:0] != 6'd12;
-                        if (nrc_bad) err("command with no 0xFF byte after a response");
+                        if (left_on) nrc_bad = !(left == 2 && b[5:0] == 6'd12);   // +SD_LEFT: ignored, no error
+                        else if (nrc_bad) err("command with no 0xFF byte after a response");
                         skewed = skew > 0;
                         if (skewed) n_skewed = n_skewed + 1;
                         else if (n_skewed > 0 && !skew_said) begin
