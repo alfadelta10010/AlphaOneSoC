@@ -361,6 +361,8 @@ test-soc-periph: $(BUILD_DIR)
 # the program FAILS. sd_init_skew6 and spi_mixed_skew run a card that counts SCK rises with CS# high
 # (+SD_SKEW): 6 bits out of step, and in step until spi_mixed's own SCK pulse with CS# high (OUT written
 # with EN = 0) puts it 1 bit off, as on the Arty; SD_CARD_INIT's pulses between CMD0 tries walk it back.
+# sd_init_left1 and sd_init_left2 run a card a reset left in a read (+SD_LEFT: a CMD17 of block 5, a CMD18
+# stream from block 5, as sd_reboot leaves the Arty's card); SD_CARD_INIT's drain after a failed CMD0 ends it.
 # `make test-soc-spi MB_UART=1` also sends the reports over the UART;
 # `ONLY="sd_init sd_b1"` runs just those labels.
 RB_DLY_A ?= 900
@@ -370,6 +372,7 @@ SOC_SPI_RUNS := "sd_init;sd_init;;" "sd_init_busy0;sd_init;;+SD_BUSY=0" "sd_b1_p
 	"sd_init_rt44;sd_init;;+RT_OUT=22 +RT_IN=22" "sd_absent;sd_init;;+EXPECT_FAIL" \
 	"sd_stuck_do;sd_init;;+SD_STUCK_DO +EXPECT_FAIL" "spi_mixed;spi_mixed;;" \
 	"sd_init_skew6;sd_init;;+SD_SKEW=6" "spi_mixed_skew;spi_mixed;;+SD_SKEW=0" \
+	"sd_init_left1;sd_init;;+SD_LEFT=1" "sd_init_left2;sd_init;;+SD_LEFT=2" \
 	"sd_reboot_a;sd_reboot;-DRB_DLY=$(RB_DLY_A);" "sd_reboot_b;sd_reboot;-DRB_DLY=$(RB_DLY_B);"
 SOC_SPI_DIR := $(BUILD_DIR)/soc_spi
 test-soc-spi: $(BUILD_DIR)

@@ -351,7 +351,9 @@ sd_write_block:                        /* a0 = L, a1 = xor mask; after the CMD24
  * CMD0 up to 10 times, as sw/common/sd.c: a card can frame commands bits out of step with ours (a 16 GB SDHC
  * card on the Arty answered 0x7F and 0x2F, R1s read 6 and 3 bits off), so between tries one SCK pulse goes out
  * from the GPIO side with every CS# high (EN = 0: OUT bits 3 and 1 drive SCK and MOSI), which moves the
- * card's count by one bit, then 80 clocks. The last try fails 01 (no R1) or 02 (an R1 other than 01). */
+ * card's count by one bit, then 80 clocks. Before the pulse, with CS# still low, a drain as sd.c's: CMD12 (stops
+ * a CMD18 a reboot left running), 600 bytes of 0xFF (the rest of a block a reboot left being read or written),
+ * then 0xFF until the card returns 0xFF (<= 5000 bytes). The last try fails 01 (no R1) or 02 (an R1 other than 01). */
 .macro SD_CARD_INIT baud
     li   t0, BAUD_ID
     sw   t0, S_BAUD(s1)
@@ -380,7 +382,24 @@ sd_write_block:                        /* a0 = L, a1 = xor mask; after the CMD24
     bnez t0, 1f
     li   a6, 0x02
 1:  j    test_fail
-2:  OUTW OUT_DESEL
+2:  li   a0, 12                        /* the drain: CMD12, CRC7 0x61 */
+    li   a1, 0
+    li   a2, 0x61
+    jal  ra, sd_cmd
+    li   s3, 60
+8:  la   a0, ffbuf
+    li   a2, 10
+    jal  ra, spi_tx
+    addi s3, s3, -1
+    bnez s3, 8b
+    li   s3, 5000
+8:  li   a0, 0xFF
+    jal  ra, spi_byte
+    li   t0, 0xFF
+    beq  a0, t0, 9f
+    addi s3, s3, -1
+    bnez s3, 8b
+9:  OUTW OUT_DESEL
     sw   zero, G_CTRL(s1)              /* EN 0: SCK stays at its idle level 1 */
     OUTW (OUT_DESEL|0x0A)              /* SCK and MOSI high from OUT */
     DELAY 263
