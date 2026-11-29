@@ -37,6 +37,10 @@
 //     +SD_BUSY=<n> (above) keeps ACMD41 returning idle for n tries. +SD_CMD0BAD=<n>: the first n CMD0s fail as
 //     on a card just powered or inserted (a real 16 GB SDHC card did it on the Arty): the 1st, 3rd, ... answer a
 //     glitch byte 0x3F in place of R1, the 2nd, 4th, ... nothing; the card stays out of idle until a good one.
+//     +SD_SKEW=<k> (0 to 7): a card that counts the SCK rises with CS# high into its byte count and frames
+//     commands on that count, starting k bits out of step with the host (as a 16 GB SDHC card seemed to on the
+//     Arty, whose R1s came back shifted after one SCK pulse with CS# high); out of step it misreads every
+//     command and answers nothing, and each SCK rise with CS# high moves k by one (whole bytes keep it).
 //   * capacity: +SD_BLKS=<n> sets the card's size in blocks (default: DISK_BLKS with a disk, else unbounded);
 //     CMD9 (SDHC/SDXC only) answers a CSD version 2 with C_SIZE = n / 1024 - 1, so 67108864 blocks is a 32 GB card;
 //     a read or write at or beyond n is refused (R1 0x40, an error unless +SD_EXPECT). +SD_SPARSE: the blocks
@@ -85,6 +89,9 @@ module sd_spi_model #(
 
     integer sd_busy_n = 3, stuck = 0;
     integer cmd0bad_n = 0, cmd0bad_k = 0;   // +SD_CMD0BAD, the bad CMD0s answered so far
+    integer skew = -1;                      // +SD_SKEW: bits out of step (0 = in step); -1 = a card that ignores SCK with CS# high
+    integer n_skewed = 0;                   // commands misread out of step
+    reg     skew_said = 1'b0;
     reg     sdsc = 1'b0, v1 = 1'b0;         // +SD_SDSC, +SD_V1
     integer rderr_blk = -1;                 // +SD_RDERR
     integer rdcrc_blk = -1;                 // +SD_RDCRC
@@ -107,6 +114,7 @@ module sd_spi_model #(
         integer s;
         if ($value$plusargs("SD_BUSY=%d", sd_busy_n)) ;
         if ($value$plusargs("SD_CMD0BAD=%d", cmd0bad_n)) ;
+        if ($value$plusargs("SD_SKEW=%d", skew)) skew = skew % 8;
         v1   = $test$plusargs("SD_V1");
         if ($value$plusargs("SD_RDERR=%d", rderr_blk)) ;
         if ($value$plusargs("SD_RDCRC=%d", rdcrc_blk)) ;
@@ -283,6 +291,7 @@ module sd_spi_model #(
     reg [7:0]  fr [0:5];
     integer    nfr = 0, wcnt = 0, wbusy = 0;
     reg        nrc_bad = 1'b0;               // the command being received broke N_RC: it is ignored
+    reg        skewed = 1'b0;                // the command being received is misread (+SD_SKEW, out of step): ignored
     reg [31:0] wblk = 0;
     reg        wmulti = 1'b0;                // CMD25 running: blocks follow tokens 0xFC until 0xFD
     reg        idle_st = 1'b0, app = 1'b0, pwr = 1'b0;
@@ -412,6 +421,12 @@ module sd_spi_model #(
                         fr[0] = b; nfr = 1; rxs = RX_ARG;
                         nrc_bad = (out_k || out_km1) && b[5:0] != 6'd12;
                         if (nrc_bad) err("command with no 0xFF byte after a response");
+                        skewed = skew > 0;
+                        if (skewed) n_skewed = n_skewed + 1;
+                        else if (n_skewed > 0 && !skew_said) begin
+                            skew_said = 1'b1;
+                            $display("sd_spi_model: card back in step after %0d misread commands", n_skewed);
+                        end
                     end
                     else if (b != 8'hFF) err("bad start byte");
                 end
@@ -420,7 +435,7 @@ module sd_spi_model #(
                     if (nfr == 6) begin
                         if (fr[5][0] !== 1'b1) err("command end bit not 1");
                         rxs = RX_IDLE;
-                        if (!nrc_bad) exec_cmd;
+                        if (!nrc_bad && !skewed) exec_cmd;
                     end
                 end
                 W_TOKEN: begin
@@ -489,6 +504,7 @@ module sd_spi_model #(
             if (is_rise) begin
                 if (di_s === 1'b1) pu_cnt = pu_cnt + 1;
                 t_rise = tnow;
+                if (skew >= 0) skew = (skew + 1) % 8;
             end else t_fall = tnow;
         end else if (!pwr && !(pu_cnt >= 74)) begin
             err("SCK edge with CS# low before 74 power-up clocks");
