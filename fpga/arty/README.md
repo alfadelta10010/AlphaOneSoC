@@ -156,3 +156,43 @@ Pins as the OLED + SD setup: TFT CS# uo_out[0], MOSI uo_out[1] (TFT SDA + SD MOS
 **First init after power-up / insertion fails, 3/3:** sdtest "init rc=1" (CMD0 R1 != 0x01) and fatfs "f_mount = 3"; the next run passes every time. `fw/sd_diag.S` after a failure: idle MISO high, CMD0 answered "bf 01 ff ..". sw/common/sd.c tries CMD0 once; reported (CMD0 retry suggested). Software only.
 
 Old vs new driver (096e7f3 vs da771b5 sd.c) on this card: sdtest and sdmulti host-timed totals equal within 1 %; host timestamps are too coarse (FTDI/capture bursts) and the card's access and busy times dominate these short tests, so the driver's BAUD 1 data path is not visible here; a cycle-counted throughput test is needed.
+
+### Rerun at accba20 (SD fixes: CMD0 up to 10 tries, spi_drv N_RC 0xFF before each command, sdbench; 11-29 evening; run dir ~/regr/fpga-arty/a1/tft/v2/)
+
+Images built on the sandbox from `git archive accba20` (`make sdtest sdmulti fatfs sdbench`; tests/soc via `fw/set2.sh`). "old" = the same tree with sw/common/sd.c from 096e7f3 (pre speed-up driver; sdbench prints rx baud -1 there). Card image for these runs: `mkdisk.sh ... mbr` plus the SD model's formula image written to blocks 2, 3 and 5 (in the gap before partition 1), so sd_init's data checks apply to the real card.
+
+| test | result |
+|---|---|
+| sw/sdtest, sw/sdmulti | PASS (all lines, rx baud 1 at init and at the end) |
+| first init right after inserting the card (3 insertions: fatfs, sdtest, sdbench) | **init rc=0 3/3** (it was 0/3 before the CMD0 retry) |
+| sw/fatfs | PASS (mounted FAT16, all files, OUT.BIN 3000 B, edge cases) |
+| sd_reboot | PASS (code 4 before the N_RC fix) |
+| sd_init (formula blocks on the card) | PASS 4/4 from a clean card: 2048 bytes and 4 CRC16s checked, data phase at BAUD 2 |
+| sd_cs | PASS |
+| spi_mixed | **FAIL 7 of 8** (code 2, CMD0 R1 0x7F / 0x2F / 0x00, or code 1 no response); see below |
+
+sdbench, cycle-counted (52.63 MHz, 2 runs each driver, plus one new run as the first init after an insertion; spread < 0.1 % on reads, < 6 % on writes):
+
+| | old sd.c (096e7f3) | new sd.c (accba20) | speed-up |
+|---|---|---|---|
+| read x1, 256 blocks | 149,017,877 clk (46 kB/s) | 88,005,760 clk (78 kB/s) | 1.69x |
+| read x8, 32 x 8 blocks | 145,548,168 (47 kB/s) | 84,335,756 (81 kB/s) | 1.73x |
+| write x1, 64 blocks | 34,959,952 (49 kB/s) | 19,027,668 (90 kB/s) | 1.84x |
+| write x8, 8 x 8 blocks | 37,991,244 (45 kB/s) | 22,011,656 (78 kB/s) | 1.73x |
+| FatFs, DATA.BIN 64 x 16 KB = 1 MB | 1,203,925,744 (45 kB/s) | 715,563,604 (77 kB/s) | 1.68x |
+
+Verify of the 128 written blocks (15558144..15558271, half the card) same=1 and FatFs data same=1 in every run.
+
+**spi_mixed / single-CMD0 inits on this card.** tests/soc's SD_CARD_INIT sends CMD0 once. With both CS# high before it, this card gets out of bit step: its R1 read back is a valid R1 shifted by k bits (0x7F, 0x2F, 0x3F; no response = k 7), and every later single-CMD0 init fails until enough extra SCK edges come. Three times even sd.c's 10 CMD0 tries (80 clocks each, so k unchanged) failed right after such a test; the run after it passed. Variants on sandbox copies of the test, each after a clean sdtest:
+
+| variant | before SD_CARD_INIT | result |
+|---|---|---|
+| sd_init as is | EN, then OUTW (no SCK pulse) | PASS 3/3 |
+| B: spi_mixed without the OLED bytes | OUTW 0x63 with EN=0 (one GPIO SCK pulse with CS# high), DELAY | FAIL (0x7F) |
+| C: spi_mixed, EN before the first OUTW | no pulse; 76 OLED bytes at BAUD 5 with SD CS# high | FAIL (0x2F) |
+| D: sd_init + "DELAY; OUTW 0x63 (EN=0); DELAY" | one GPIO SCK pulse | FAIL (0x7F) |
+| F: spi_mixed with TFT RESET held low | pulse + OLED bytes | FAIL 1, PASS 1 |
+| H / H0: sd_init + CONTROL 3, EN, OUTW 0x63 / 0x23, DELAY | no pulse; TFT RESET released early / held | PASS 2/2 each |
+| G: sw/sdtest with TFT RESET high 200 ms before sd_init | sd.c as is | PASS 2/2 |
+
+The sim (tb_soc_periph with a probe on the SD pins) shows no runt or stray SCK edge in any of these: SCK and MOSI come from flops, and a CONTROL or EN write sets SCK to CPOL. So the cause is the card's response to CS#-high clocks, possibly with ringing on the jumper wires, and not the SoC. Fix in progress (driver owner): after each failed CMD0, one GPIO SCK pulse with every CS# high, so 10 tries walk through all 8 bit phases. It goes in sd.c and in spi_drv's SD_CARD_INIT. Board rerun pending.
