@@ -159,6 +159,11 @@ fpga/arty's rtl/, xdc files, build.tcl and srclist.txt at 096e7f3 equal 4768764'
 c674aea (fA) differs from it in arty_top.v, flash_bridge.v (bridge holds the SoC in reset after 'X'), bench_actor.v (BENCH=1 only),
 arty_io.xdc and build.tcl (T scaling, the same numbers at 52.63 MHz) and the Makefile.
 
+**t1 (12b1c10: arty_io.xdc by default, sck_reg -> jb[3] bound 9.0 ns, PULLUP on jb[0]; the tip's bitstream inputs since):** md5 be8cb5e3d29f,
+WNS 0.945 / WHS 0.041 ns, sck_reg -> jb[3] 7.165 ns. Board 11-30 09:34-09:41 (`$ARTY_WORK/tft/v5/`): Set 1 cfg0-3 ALL PASS x2, 0 non-INFO diff,
+0x6 / cap 2; with the b2b6993 SD images: sw/sdtest, sw/sdmulti, spi_mixed, sd_init, sd_reboot then sw/sdtest, sd_reboot then sd_init,
+sd_cs: all PASS. Run again from a `git archive 226ed18` tree through `scripts/env.sh` (tftrun.sh sd_init, s1.sh cfg1): PASS.
+
 Set 2 (fA): see above. Not done: the zero-delay funcsim of the failing netlist (xsim cannot link on the sandbox, no -lm; the Icarus gate-level run never left reset).
 
 ## WO-A2 C1: software on the board (11-28; bitstream fA, 52.63 MHz, QSPI Pmod on JB; run dirs $ARTY_WORK/c1/)
