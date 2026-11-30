@@ -333,6 +333,22 @@ $(BUILD)/sdbench/sdbench.elf: $(FFB)/ff.c
 $(eval $(call PAYLOAD,sdbench))
 .PHONY: sdbench run-sdbench
 
+# A CMD25 cut by a soft reboot with no reload (sdcut/sdcut.c): sdcut1 leaves the card 100 bytes into a block,
+# sdcut2 after a whole block, waiting for the next token; the second boot's sd_init must recover it.
+sdcut1_SRC     := sdcut/sdcut.c
+sdcut1_CFLAGS  := -DCUT=1
+sdcut1_EXPECT  := sdcut/expect-1.txt
+sdcut1_RUNDEP  := $(BUILD)/fatfs/disk-fat12.hex
+sdcut1_RUNARGS := +SD_IMAGE=$(BUILD)/fatfs/disk-fat12.hex
+$(eval $(call PAYLOAD,sdcut1))
+sdcut2_SRC     := sdcut/sdcut.c
+sdcut2_CFLAGS  := -DCUT=2
+sdcut2_EXPECT  := sdcut/expect-2.txt
+sdcut2_RUNDEP  := $(BUILD)/fatfs/disk-fat12.hex
+sdcut2_RUNARGS := +SD_IMAGE=$(BUILD)/fatfs/disk-fat12.hex
+$(eval $(call PAYLOAD,sdcut2))
+$(BUILD)/sdcut1/sdcut1.elf $(BUILD)/sdcut2/sdcut2.elf: common/sd.c   # sdcut.c includes it
+
 # ── everything ──────────────────────────────────────────────────────────────
 # make check runs every test of the ladder on the bench (about 25 minutes of Verilator on one core): the
 # runs one after the other, each checking its own expect file, then the damaged-image and timing-matrix
@@ -357,6 +373,8 @@ check:
 	$(MAKE) run-ddr-all
 	$(MAKE) run-sdtest-all
 	$(MAKE) run-sdmulti-all
+	$(MAKE) run-sdcut1
+	$(MAKE) run-sdcut2
 	tools/loader_neg.sh
 	tools/ddr_matrix.sh
 	@echo "make check: everything passed"

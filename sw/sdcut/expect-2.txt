@@ -1,0 +1,13 @@
+# sdcut2: boot 1 leaves the card after a whole CMD25 block, waiting for the next token, and soft-reboots (no reload); boot 2's sd_init: the first CMD0 goes unanswered, the drain's stop tran token 0xFD ends the CMD25, the next CMD0 is answered, and the block reads back intact
++ sdcut: first boot, CUT=2, init rc=0 sdhc=1
++ sdcut: CMD25 7424, one block, response 05 busy 0, rebooting
++ reset cause 0x02
++ sdcut: second boot, CUT=2
++ sdcut: init rc=0 sdhc=1
++ sdcut: cmd0 tries 2.
++ sdcut: read 5 rc=0
++ sdcut: readback 7424 rc=0 match=1
++ sdcut: done
++ 0 errors, 0 expected
+- ERROR
+- FAIL
