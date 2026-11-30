@@ -305,7 +305,7 @@ def cmd_check_sim(a):
 
 def main():
     ap = argparse.ArgumentParser(); sub = ap.add_subparsers(dest="cmd", required=True)
-    s = sub.add_parser("run"); s.add_argument("prog", choices=sorted(PROGS)); s.add_argument("-p", "--port", default="/dev/ttyUSB1")
+    s = sub.add_parser("run"); s.add_argument("prog", choices=sorted(PROGS)); s.add_argument("-p", "--port", default=os.environ.get("ARTY_TTY", "/dev/ttyUSB1"))
     s.add_argument("--fw", required=True); s.add_argument("--wait", type=float); s.add_argument("--json")
     s = sub.add_parser("dump-cfg"); s.add_argument("prog", choices=sorted(PROGS))
     s = sub.add_parser("check-sim"); s.add_argument("prog", choices=sorted(PROGS)); s.add_argument("file")

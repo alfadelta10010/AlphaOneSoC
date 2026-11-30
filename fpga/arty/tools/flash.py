@@ -14,6 +14,7 @@ longer back-to-back burst could overflow its 4-byte echo FIFO); flash.py sends <
 Entry: bytes A5 5A 41 52 54 59 at 921600 baud; the bridge answers 'B'. Then 'T' nh nl data = one SPI
 transaction (CS0 low .. high), every byte is echoed with the MISO byte. 'X' releases the SoC.
 """
+import os
 import argparse, subprocess, sys, time, zlib
 
 MAGIC = bytes([0xA5, 0x5A, 0x41, 0x52, 0x54, 0x59])
@@ -117,7 +118,7 @@ def program(port, img, verify=True):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("image", nargs="?")
-    ap.add_argument("-p", "--port", default="/dev/ttyUSB1")
+    ap.add_argument("-p", "--port", default=os.environ.get("ARTY_TTY", "/dev/ttyUSB1"))
     ap.add_argument("--baud", type=int, default=921600)
     ap.add_argument("--id", action="store_true")
     ap.add_argument("--no-verify", action="store_true")

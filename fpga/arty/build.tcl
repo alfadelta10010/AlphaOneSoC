@@ -1,4 +1,4 @@
-# Vivado non-project flow for arty_top. Run on the sandbox through ~/regr/slot.sh --big:
+# Vivado non-project flow for arty_top (heavy: run it through your batch gate, if any):
 #   vivado -mode batch -nojournal -log build/vivado.log -source build.tcl -tclargs <part> <clk divide> [pindir] [force_rdlate] [force_nostream] [in_delay] [bench]
 # part default xc7a100tcsg324-1 (100T) or xc7a35ticsg324-1L; clk divide 19 = 52.63 MHz (default), 20 = 50, 25 = 40, 32 = 31.25,
 # 18 = 55.56, 17 = 58.82, 16 = 62.5. Environment: IO_CONSTR=0 drops arty_io.xdc; PLACE_DIR = a place_design directive.

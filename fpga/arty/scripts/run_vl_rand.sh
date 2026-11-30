@@ -2,10 +2,10 @@
 # Sandbox: random-power-up check. The FPGA starts every flop at 0, the ASIC starts random. Build the bench with
 # Verilator --x-assign unique --x-initial unique and run cfg1 with random reset values for each seed; pass = ALL PASS
 # and non-INFO lines identical to golden/cfg1.txt.   usage: scripts/run_vl_rand.sh [seed ...]  (default: 1 2)
-# Output: build/vlr/seed$S/{golden.txt,sim.log,verdict.txt}. Run through ~/regr/slot.sh.
+# Output: build/vlr/seed$S/{golden.txt,sim.log,verdict.txt}. Heavy: run it through your batch gate, if any.
 set -eu
 cd "$(dirname "$0")/.."
-export PATH=/home/mempool/tools/oss-cad-suite/bin:$PATH
+if [ -n "${OSS_CAD:-}" ]; then export PATH=$OSS_CAD/bin:$PATH; fi   # OSS_CAD = an oss-cad-suite install; empty: tools on PATH
 SEEDS=${*:-1 2}
 CFG=1
 F_HZ=${F_HZ:-52631579}

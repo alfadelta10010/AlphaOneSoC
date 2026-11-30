@@ -7,7 +7,7 @@
 # MB_DIV_ARTY (default 29 = the twin's 113,430 baud) replaces every MB_DIV=1/4 so tools/mbterm.py can read the frames.
 set -eu
 R=${1:?tree root}; OUT=${2:?outdir}; shift 2
-CC=${CC:-$HOME/tools/rv64-gcc-elf/bin/riscv64-unknown-elf-gcc}; OC=${OC:-${CC%gcc}objcopy}
+CC=${CC:-riscv64-unknown-elf-gcc}; OC=${OC:-${CC%gcc}objcopy}
 DIVA=${MB_DIV_ARTY:-29}
 mkdir -p "$OUT/elf" "$OUT/hex"
 progs=${*:-"uart_hello uart_echo uart_linux oled_spi keypad irq_stall periph_access clint_decode plic_uart gamepad pwm_linux pwm_timer audio pinmux sd_cs cache_ctl gpio_irq syscon_regs syscon_reboot syscon_fail syscon_wdt syscon_wdt_split syscon_poweroff syscon_pinreset syscon_strap reboot_dirty ddr_flash ddr_sweep"}

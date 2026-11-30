@@ -5,7 +5,7 @@
 #   build_fw.sh <treeroot> <outdir> [label ...]      default: every row below
 set -eu
 R=${1:?tree root}; OUT=${2:?outdir}; shift 2
-CC=${CC:-$HOME/tools/rv64-gcc-elf/bin/riscv64-unknown-elf-gcc}; OC=${OC:-${CC%gcc}objcopy}
+CC=${CC:-riscv64-unknown-elf-gcc}; OC=${OC:-${CC%gcc}objcopy}
 FLAGS="-march=rv32imac_zicsr_zifencei -mabi=ilp32 -nostdlib -nostartfiles"
 mkdir -p "$OUT/elf" "$OUT/hex"
 ROWS='uart_hello|uart_hello|-||

@@ -4,7 +4,7 @@
   lxrun.py [--image flash.bin | --no-flash] --log out.txt [--cmds FILE] [--soak-cmd 'sh line' --soak-secs N]
 Everything happens in ONE open of the port (reopening pulses DTR = ck_rst with the reset jumper fitted).
 FILE: one command per line, typed char by char (each char waits for its echo), then waits for the '/ # ' prompt.
-Run the board under: flock ~/regr/fpga-arty/locks/210319B9B2B6.lock, after openFPGALoader <bit>.
+Run the board under the board lock ($ARTY_LOCK, scripts/env.sh), after openFPGALoader <bit>.
 """
 import argparse, os, sys, time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tools"))
@@ -38,7 +38,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--image"); ap.add_argument("--no-flash", action="store_true")
     ap.add_argument("--no-verify", action="store_true")
-    ap.add_argument("-p", "--port", default="/dev/ttyUSB1"); ap.add_argument("--log", required=True)
+    ap.add_argument("-p", "--port", default=os.environ.get("ARTY_TTY", "/dev/ttyUSB1")); ap.add_argument("--log", required=True)
     ap.add_argument("--soc-baud", type=int, default=113430)
     ap.add_argument("--cmds"); ap.add_argument("--boot-timeout", type=float, default=120)
     ap.add_argument("--tail-secs", type=float, default=0, help="keep capturing this long after the last command")

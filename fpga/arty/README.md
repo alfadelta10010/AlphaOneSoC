@@ -16,17 +16,38 @@ at 52.63 MHz (the shipped 19 ns clock). Only `rf_top` is replaced (`rtl/rf_top_f
 | `tools/flash.py`, `tools/mbterm.py` | flash over the bridge; decode MB_UART frames |
 | `scripts/` | `manifest.sh`, `run_sim.sh`, `yosys_check.sh`, `gen_pin_sums.sh` |
 
-## Build (sandbox, Vivado)
-    make manifest PINDIR=~/regr/fpga-arty/a1/pin           # sha256 of every pin file == git's blob at PIN
-    ~/regr/slot.sh --big make bit BOARD=100t F_MHZ=52.63 PINDIR=...   # build/arty.bit, timing.rpt, util.rpt, drc.rpt
+## Host settings
+The scripts take every host path from the environment, through `scripts/env.sh` (which first sources `$ARTY_ENV`, default
+`~/.config/alphaone-arty.env`, if it exists). Defaults are neutral:
+
+| variable | default | meaning |
+|---|---|---|
+| `ARTY_WORK` | `~/arty-work` | run dirs: `bits/`, `board/`, `fw/`, `golden/`, `pin/`, `set2/`, `c1/`, `c2/`, `tft/`, `tree-<sha>/` |
+| `ARTY_PIN` | `$ARTY_WORK/pin` | the pin tree (`git archive $PIN src tb`) |
+| `ARTY_LOCK` | `$ARTY_WORK/locks/board.lock` | flock held for a whole board session |
+| `ARTY_SERIAL` | empty (the only board attached) | FTDI serial, for openFPGALoader `--ftdi-serial` |
+| `ARTY_TTY` | `/dev/ttyUSB1` | the SoC's UART (the Arty's second FTDI channel); also the tools' `-p` default |
+| `ARTY_PY` | `python3 -I` | a Python with pyserial |
+| `ARTY_OFL` | `openFPGALoader` | |
+| `ARTY_TOOLS` | this tree's `tools/` | flash.py, mbterm.py, bench.py |
+| `VIVADO_SETTINGS` | empty (vivado on PATH) | Vivado's `settings64.sh` |
+| `ARTY_SLOT` | empty (run directly) | a batch gate for heavy jobs, called as `$ARTY_SLOT [--big] cmd` |
+| `OSS_CAD` | empty (tools on PATH) | an oss-cad-suite install, for `run_sim.sh`, `run_vl_rand.sh`, `yosys_check.sh` |
+| `CC` | `riscv64-unknown-elf-gcc` | for `fw/set2.sh`, `scripts/bench/build_fw.sh` |
+
+Below, `$ARTY_WORK` names the build host's run dirs where the results were recorded.
+
+## Build (Vivado)
+    make manifest PINDIR=$ARTY_PIN                         # sha256 of every pin file == git's blob at PIN
+    make bit BOARD=100t F_MHZ=52.63 PINDIR=$ARTY_PIN       # build/arty.bit, timing.rpt, util.rpt, drc.rpt (heavy: through your batch gate)
 Copy `build/arty.bit` back with scp if needed. `BOARD=35t` builds for xc7a35ticsg324-1L (same pins). `F_MHZ` in 52.63 | 50 | 40 | 31.25 | 55.56 | 58.82 | 62.5.
 Every build reads `arty_io.xdc` (the JB pad bounds); `IO_CONSTR=0` in the environment leaves it out, for the unconstrained experiments below only (such builds stall after word 3 on several placements).
 
 ## Program, flash, capture
-    make prog BOARD=100t SERIAL=210319B9B2B6               # sandbox, openFPGALoader, volatile
-    tools/flash.py -p /dev/ttyUSB1 build/fw1.bin           # erase, program, verify, release the SoC
-    tools/flash.py --id -p /dev/ttyUSB1                    # JEDEC id only: ef 70 18
-The UART of the SoC is `/dev/ttyUSB1`: **113,430 baud, 8N1** (firmware DIVISOR 29 at 52,631,579 Hz; -1.5 % off 115200,
+    make prog BOARD=100t SERIAL=$ARTY_SERIAL               # openFPGALoader, volatile
+    tools/flash.py -p $ARTY_TTY build/fw1.bin              # erase, program, verify, release the SoC
+    tools/flash.py --id -p $ARTY_TTY                       # JEDEC id only: ef 70 18
+The UART of the SoC is the Arty's second FTDI channel (`$ARTY_TTY`): **113,430 baud, 8N1** (firmware DIVISOR 29 at 52,631,579 Hz; -1.5 % off 115200,
 inside the 8N1 tolerance of the FTDI and of `tb/rp2350_uart_model.v`, which the sim runs at exactly this rate).
 
 ### Flash bridge
@@ -68,7 +89,7 @@ streaming) stand in for SW0 / SW1 when nobody can flip the switches: `make bit F
 `IN_DELAY` (0..3, default 0, test only) puts that many clk register stages between the JB data pins and the SoC's uio_in (the bridge and the run monitor keep seeing the pins): a longer round trip, used to exercise `FORCE_RDLATE`.
 `F_MHZ` and these options change the netlist or the clock, so each variant is its own bitstream.
 
-## Board results (Arty A7-100T, QSPI Pmod on JB, 52.63 MHz unless stated; run dirs on the sandbox ~/regr/fpga-arty/a1/)
+## Board results (Arty A7-100T, QSPI Pmod on JB, 52.63 MHz unless stated; run dirs $ARTY_WORK/)
 Scripts: `scripts/board/` (s1.sh = Set 1 vs golden, set2run.sh, loop.sh = repeat, vjob2.sh + chain_builds.sh = Vivado variants, vguard.sh = RAM guard).
 Bitstreams are built with arty_io.xdc (`IO_CONSTR=1` then; the default since 11-30) unless noted. DDR_CAP mask: sim 0x3 / cap 1; board 0x6 / cap 2 (real pad and cable delay shifts the window by one step).
 
@@ -105,7 +126,7 @@ every placement tried boots. IOB packing is impossible (pad nets drive several f
 FORCE_RDLATE=1 at 31.25 MHz was not built: the late sample needs rt_min > 1 clock (32 ns there), and rt_min is about 7 ns.
 The IN_DELAY pair proves the rd_late RTL path on hardware: at the same added round trip (two clk stages) rd_late=0 fails and rd_late=1 passes.
 
-### Bitstream md5 (first 12 hex; sandbox ~/regr/fpga-arty/a1/bits/<name>.bit; WNS/WHS at the build's clock)
+### Bitstream md5 (first 12 hex; $ARTY_WORK/bits/<name>.bit; WNS/WHS at the build's clock)
 | name | tree | options | md5 | WNS / WHS ns |
 |---|---|---|---|---|
 | baseline_961b09c | 961b09c, no IO xdc | monitor build, boots | 684ac881fa3f | WNS 4.263 / WHS 0.063 |
@@ -121,7 +142,7 @@ The IN_DELAY pair proves the rd_late RTL path on hardware: at the same added rou
 | f50 / f40 / f31 | c6fe075 | F_MHZ 50 / 40 / 31.25 | 34f4e9d2698f / bbe94c10c3ee / 9818e6dce986 | 1.007 / 0.022; 1.036 / 0.043; 0.350 / 0.036 |
 | e1_rl0 / e1_rl1 | e2291a7 | IN_DELAY=1, RDLATE 0 / 1 | ce36456e42e0 / d3b99520f679 | 1.502 / 0.032; 0.891 / 0.036 |
 | e2_rl0 / e2_rl1 | e2291a7 | IN_DELAY=2, RDLATE 0 / 1 | ca1fb4d52b69 / 665d74d775b1 | 0.842 / 0.072; 1.187 / 0.024 |
-Tree SHAs above are the retired clone's (pre-rebase); its trees survive as sandbox copies `~/regr/fpga-arty/a1/tree-<sha>`. Their fpga/arty
+Tree SHAs above are the retired clone's (pre-rebase); its trees survive as copies `$ARTY_WORK/tree-<sha>`. Their fpga/arty
 matches these branch commits byte for byte (git blob hashes, 2026-11-30; Vivado scratch files left in the copies ignored); src/ is the pin
 (e48041b) in every build:
 
@@ -140,12 +161,12 @@ arty_io.xdc and build.tcl (T scaling, the same numbers at 52.63 MHz) and the Mak
 
 Set 2 (fA): see above. Not done: the zero-delay funcsim of the failing netlist (xsim cannot link on the sandbox, no -lm; the Icarus gate-level run never left reset).
 
-## WO-A2 C1: software on the board (11-28; bitstream fA, 52.63 MHz, QSPI Pmod on JB; run dirs ~/regr/fpga-arty/a1/c1/)
-Images were built from sw/ of 7b2c239 (before da771b5, which only touches sd.c/sdtest/tb; nothing here uses it). Sim reference = `~/regr/glfr4x4/repo/build/sw/bench-pins/sim` (the shipped RTL through the TT pins, cap 1), Linux reference = `~/regr/glfr4x4/linux/pins/console.log`.
+## WO-A2 C1: software on the board (11-28; bitstream fA, 52.63 MHz, QSPI Pmod on JB; run dirs $ARTY_WORK/c1/)
+Images were built from sw/ of 7b2c239 (before da771b5, which only touches sd.c/sdtest/tb; nothing here uses it). Sim reference = `<shipped 4x4 tree>/build/sw/bench-pins/sim` (the shipped RTL through the TT pins, cap 1), Linux reference = `<4x4 Linux pins run>/console.log`.
 
 **1. flash.py large images** (`tools/flash.py`): 64 KB block erase (D8h) over the image range only, WREN+PP of 256 B in one USB write, status poll with several bytes per frame, readback in 1024-byte frames with CRC32 (chunkwise only to locate a failure), FTDI low-latency mode. The bridge has no CRC command, so the readback crosses the UART (85 KB/s). Linux image 2,358,800 B: erase 36 x 64 KB 8.7 s, program 46.1 s (23.3 s/MB), verify 27.8 s, total 82.5 s = 35.0 s/MB (about 28.6 KB/s overall). 84 KB image: 3.1 s. `lxrun.py`, `benchrun.py` import its `program()`.
 
-**2. Linux** (image `~/regr/glfr4x4/linux/pack/flash.bin` = loader CACHE_CTL_VAL=5 + the shipped 4x4 DT/kernel/rootfs, md5 c2fa9adc61b6b4ddaeda0c60101e42e1; GL Linux PASS used the same pack). `scripts/board/lxrun.py` flashes, releases and types in the same port open (reopening the port pulses DTR = reset).
+**2. Linux** (image `<4x4 Linux pack>/flash.bin` = loader CACHE_CTL_VAL=5 + the shipped 4x4 DT/kernel/rootfs, md5 c2fa9adc61b6b4ddaeda0c60101e42e1; GL Linux PASS used the same pack). `scripts/board/lxrun.py` flashes, releases and types in the same port open (reopening the port pulses DTR = reset).
 * Boot: shell prompt 26.1 s after release (includes the bridge's 65536-clock restart); "Run /init" at kernel time 13.452224 s, identical to the sim.
 * Script of the sim (`echo typed-ok`, `cat /proc/interrupts`, `poweroff`): the whole console output equals the Verilator transcript line for line, including every kernel timestamp (deterministic), except (a) the clint-timer count in /proc/interrupts (736 vs 545: the host types slower than the bench), (b) the "Power down" timestamp (30.586638 vs 22.786639 s, typing time) and (c) one leading empty line. ttyS0 121 and watchdog 0 equal.
 * Soak (`c1-soakprep.txt` builds /tmp/s.sh; loop of 16 KB urandom cp + xxd -p compare, 256 KB zero file size check, `ls -R /bin /etc /lib /usr /sys/bus | wc -l` constant, dmesg grep for oops/panic/BUG/Unable to alloc, MemFree): **soak4: 5801 s (97 min, not the full 2 h: the loop was started with a 100 min budget), 80 rounds, err 0 in every round, MemFree 11,116 -> 11,048 kB, console alive, LXRUN DONE.** Cache on (CACHE_CTL 5) only; the cache-off image (`lx0/flash.bin`, default loader, md5 9d5cc043b6b37d5c26de4a3ea6bca69a) was built but not run.
@@ -157,7 +178,7 @@ Images were built from sw/ of 7b2c239 (before da771b5, which only touches sd.c/s
 
 **Overnight 11-28/29** (`c1/night.sh`, bitstream fA; log `c1/night.log`): Linux with the cache off (`lx0/flash.bin`), soak 3600 s, 27 rounds, err 0, no oops/panic/alloc failure in dmesg, console alive (LXRUN DONE, EXIT 0). memsoak (final firmware, full range every pass): 22 runs of 1560 s (`ms2`, `ms10`..`ms30`, 20:22 to 07:11), **110 passes, err 0 in every pass**, flash crc a023aad9 every pass.
 
-## TFT + SD card (11-29; bitstream fA; 1.8" ST7735S 128x160 module with an SD socket, jumper wires, VCC 3V3 with the module's regulator bypassed; run dirs ~/regr/fpga-arty/a1/tft/)
+## TFT + SD card (11-29; bitstream fA; 1.8" ST7735S 128x160 module with an SD socket, jumper wires, VCC 3V3 with the module's regulator bypassed; run dirs $ARTY_WORK/tft/)
 
 Pins as the OLED + SD setup: TFT CS# uo_out[0], MOSI uo_out[1] (TFT SDA + SD MOSI), A0 uo_out[2], SCK uo_out[3] (both), SD CS# uo_out[5], TFT RESET uo_out[6], SD MISO ui_in[1]. The OLED is unplugged (same pins).
 
@@ -175,7 +196,7 @@ Pins as the OLED + SD setup: TFT CS# uo_out[0], MOSI uo_out[1] (TFT SDA + SD MOS
 
 Old vs new driver (096e7f3 vs da771b5 sd.c) on this card: sdtest and sdmulti host-timed totals equal within 1 %; host timestamps are too coarse (FTDI/capture bursts) and the card's access and busy times dominate these short tests, so the driver's BAUD 1 data path is not visible here; a cycle-counted throughput test is needed.
 
-### Rerun at accba20 (SD fixes: CMD0 up to 10 tries, spi_drv N_RC 0xFF before each command, sdbench; 11-29 evening; run dir ~/regr/fpga-arty/a1/tft/v2/)
+### Rerun at accba20 (SD fixes: CMD0 up to 10 tries, spi_drv N_RC 0xFF before each command, sdbench; 11-29 evening; run dir $ARTY_WORK/tft/v2/)
 
 Images built on the sandbox from `git archive accba20` (`make sdtest sdmulti fatfs sdbench`; tests/soc via `fw/set2.sh`). "old" = the same tree with sw/common/sd.c from 096e7f3 (pre speed-up driver; sdbench prints rx baud -1 there). Card image for these runs: `mkdisk.sh ... mbr` plus the SD model's formula image written to blocks 2, 3 and 5 (in the gap before partition 1), so sd_init's data checks apply to the real card.
 
@@ -215,7 +236,7 @@ Verify of the 128 written blocks (15558144..15558271, half the card) same=1 and 
 
 The sim (tb_soc_periph with a probe on the SD pins) shows no runt or stray SCK edge in any of these: SCK and MOSI come from flops, and a CONTROL or EN write sets SCK to CPOL. So the cause is the card's response to CS#-high clocks, possibly with ringing on the jumper wires, and not the SoC. Fix in progress (driver owner): after each failed CMD0, one GPIO SCK pulse with every CS# high, so 10 tries walk through all 8 bit phases. It goes in sd.c and in spi_drv's SD_CARD_INIT. Board rerun pending.
 
-### Rerun at 21cdce5 (CMD0 phase walk: one GPIO SCK pulse with every CS# high between up to 10 CMD0 tries, in sd.c and SD_CARD_INIT; 11-30 00:13-00:32; run dir ~/regr/fpga-arty/a1/tft/v3/, `seq3.sh`)
+### Rerun at 21cdce5 (CMD0 phase walk: one GPIO SCK pulse with every CS# high between up to 10 CMD0 tries, in sd.c and SD_CARD_INIT; 11-30 00:13-00:32; run dir $ARTY_WORK/tft/v3/, `seq3.sh`)
 
 The card was inserted fresh, then 25 runs back to back, with no clean sdtest between them:
 
@@ -233,7 +254,7 @@ The card was inserted fresh, then 25 runs back to back, with no clean sdtest bet
 
 After sd_reboot (a reboot in the middle of a CMD17 at BAUD 255) the card is still streaming the block. 0x08 is byte 1 of block 5's formula. The 10 CMD0 tries clock out fewer bytes than the 512 + CRC left, so the next init fails (2/2). This also applies to Linux after a watchdog or soft reset during a read. Asked of the driver owner: CMD12, then about 600 bytes of 0xFF with CS# low and a busy wait, before each phase-walk pulse. Board rerun pending.
 
-### Rerun at b2b6993 (after a failed CMD0: CMD12, 600 x 0xFF and a busy wait with CS# low, then the phase-walk pulse; in sd.c and SD_CARD_INIT; 11-30 03:07-03:33; run dir ~/regr/fpga-arty/a1/tft/v4/, `seq4.sh`)
+### Rerun at b2b6993 (after a failed CMD0: CMD12, 600 x 0xFF and a busy wait with CS# low, then the phase-walk pulse; in sd.c and SD_CARD_INIT; 11-30 03:07-03:33; run dir $ARTY_WORK/tft/v4/, `seq4.sh`)
 
 The card was inserted at about 03:00 and nothing touched it until the first run. Then 36 runs back to back (34 tests and 2 runs of a deliberate control), with no clean sdtest between them:
 

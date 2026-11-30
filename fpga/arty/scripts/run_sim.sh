@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 CFG=${1:?cfg 0..3}; TOOL=${2:-icarus}
 F_HZ=${F_HZ:-52631579}
 PINDIR=${PINDIR:-../pin}
-export PATH=/home/mempool/tools/oss-cad-suite/bin:$PATH
+if [ -n "${OSS_CAD:-}" ]; then export PATH=$OSS_CAD/bin:$PATH; fi   # OSS_CAD = an oss-cad-suite install; empty: tools on PATH
 D=${OUT:-build/$TOOL}; mkdir -p $D/cfg$CFG
 make -s -C fw F_CLK=$F_HZ CFG=$CFG OUT=$PWD/$D/cfg$CFG/fw > $D/cfg$CFG/fw.log 2>&1
 SRC="$(for f in $(grep -hv '^#' srclist.txt); do printf '%s/%s ' $PINDIR $f; done)"

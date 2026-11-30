@@ -2,7 +2,7 @@
 # arty_io.xdc (JB pad bounds) is part of every build; IO_CONSTR=0 in the environment leaves it out (experiments only).
 #   make manifest        pin src check, build/MANIFEST
 #   make check-xdc      Pmod pin check against Digilent's physical headers
-#   make bit             Vivado: build/arty.bit  (use ~/regr/slot.sh --big make bit)
+#   make bit             Vivado: build/arty.bit  (heavy: run it through your batch gate, if any)
 #   make prog            volatile program with openFPGALoader
 #   make clean           removes build/ only
 BOARD  ?= 100t
@@ -25,7 +25,7 @@ DIV_55.56 := 18.0
 DIV_58.82 := 17.0
 DIV_62.5  := 16.0
 CLK_DIV   := $(DIV_$(F_MHZ))
-OFL       ?= $(HOME)/tools/oss-cad-suite/bin/openFPGALoader
+OFL       ?= openFPGALoader
 OFLBOARD  := arty_a7_$(BOARD)
 
 all: bit

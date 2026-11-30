@@ -8,6 +8,7 @@ Frames: 0x10 code (cue)  0x11 w32 VALUE  0x12 w32 VALUE2  0x13 w32 FINISH. FINIS
 = fail with VALUE2 as the failing value (tests/soc/periph.h). Every other byte is the program's own text and is echoed.
 Prints "PASS <prog>" or "FAIL <prog> code=<n> value=<v>".
 """
+import os
 import argparse, sys, time
 
 PASS_WORD = 0x5555
@@ -27,7 +28,7 @@ def decode(buf, prog):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("-p", "--port", default="/dev/ttyUSB1"); ap.add_argument("-b", "--baud", type=int, default=113430)
+    ap.add_argument("-p", "--port", default=os.environ.get("ARTY_TTY", "/dev/ttyUSB1")); ap.add_argument("-b", "--baud", type=int, default=113430)
     ap.add_argument("--file"); ap.add_argument("--prog", default="?"); ap.add_argument("--timeout", type=float, default=30)
     a = ap.parse_args()
     if a.file: buf = open(a.file, "rb").read()

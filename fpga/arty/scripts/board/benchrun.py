@@ -4,7 +4,7 @@
   benchrun.py --out DIR [--idle 3] [--timeout 120] name=flash.bin [name=flash.bin ...]
 Per image: enter the bridge (the magic works while the SoC runs), program + CRC-verify, release, capture at 113,430 baud until the
 output has been silent for --idle seconds (programs end in a FINISH store) or --timeout, write DIR/<name>.txt.
-Board rules (WO-A2): hold ~/regr/fpga-arty/locks/210319B9B2B6.lock, program the bitstream first, <= 30 min per hold.
+Board rules (WO-A2): hold the board lock ($ARTY_LOCK, scripts/env.sh), program the bitstream first, <= 30 min per hold.
 """
 import argparse, os, sys, time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tools"))
@@ -12,7 +12,7 @@ import flash
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--out", required=True); ap.add_argument("-p", "--port", default="/dev/ttyUSB1")
+    ap.add_argument("--out", required=True); ap.add_argument("-p", "--port", default=os.environ.get("ARTY_TTY", "/dev/ttyUSB1"))
     ap.add_argument("--idle", type=float, default=3); ap.add_argument("--timeout", type=float, default=120)
     ap.add_argument("--soc-baud", type=int, default=113430)
     ap.add_argument("jobs", nargs="+")
