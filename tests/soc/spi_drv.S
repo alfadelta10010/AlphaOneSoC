@@ -359,7 +359,8 @@ sd_write_block_t:                      /* the same with the token in a5 (0xFC: a
  * returns 0xFF, then the stop tran token 0xFD (ends a CMD25 left waiting for a token; CMD12 does not), a byte
  * and 0xFF until 0xFF again (each wait <= 12500 bytes, 250 ms at BAUD_ID). A try counts only when CMD8 answers
  * with the R7 echo too (a byte 0x01 in a block the card is still streaming passes as CMD0's R1). The last try
- * fails 01 (no CMD0 R1), 02 (a CMD0 R1 other than 01), 03 (no CMD8 R1) or 04 (an R7 other than 0x1AA).
+ * fails 01 (no CMD0 R1), 02 (a CMD0 R1 other than 01), 03 (a CMD8 R1 other than 01) or 04 (an R7 other than
+ * 0x1AA).
  * Known gap on the Arty's 16 GB card (11-30): from a CMD25 a soft reset left waiting for a token
  * (sd_reboot_wb), and once after a bitstream reload that followed a cut inside a block, every try failed 02
  * with 0x3F (an R1 ending in 00, read 6 bits off). sw/common/sd.c sends the same bytes at 100 kHz in place of
@@ -396,8 +397,8 @@ sd_write_block_t:                      /* the same with the token in a5 (0xFC: a
     jal  ra, sd_r1_try
     mv   a7, a0
     li   a6, 0x03
-    andi t0, a0, 0x80
-    bnez t0, 5f
+    li   t0, 0x01
+    bne  a0, t0, 5f                    /* a CMD8 R1 other than 01 (sd.c also takes 05, a v1 card; this does not) */
     li   s3, 0
     li   s4, 4
 7:  li   a0, 0xFF
