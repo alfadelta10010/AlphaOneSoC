@@ -348,6 +348,18 @@ sdcut2_RUNDEP  := $(BUILD)/fatfs/disk-fat12.hex
 sdcut2_RUNARGS := +SD_IMAGE=$(BUILD)/fatfs/disk-fat12.hex
 $(eval $(call PAYLOAD,sdcut2))
 $(BUILD)/sdcut1/sdcut1.elf $(BUILD)/sdcut2/sdcut2.elf: common/sd.c   # sdcut.c includes it
+# Board diagnosis builds of sdcut2 (DIAG in sdcut.c): per-try logs, rounds every 5 s for 3 minutes; 1 = as sd.c,
+# 2 = the SCK pulse with the card selected, 3 = 2 and 16 x 0xFF after the drain's 0xFD. Not run on the bench.
+sdcutd1_SRC    := sdcut/sdcut.c
+sdcutd1_CFLAGS := -DCUT=2 -DDIAG=1
+$(eval $(call PAYLOAD,sdcutd1))
+sdcutd2_SRC    := sdcut/sdcut.c
+sdcutd2_CFLAGS := -DCUT=2 -DDIAG=2
+$(eval $(call PAYLOAD,sdcutd2))
+sdcutd3_SRC    := sdcut/sdcut.c
+sdcutd3_CFLAGS := -DCUT=2 -DDIAG=3
+$(eval $(call PAYLOAD,sdcutd3))
+$(BUILD)/sdcutd1/sdcutd1.elf $(BUILD)/sdcutd2/sdcutd2.elf $(BUILD)/sdcutd3/sdcutd3.elf: common/sd.c
 
 # ── everything ──────────────────────────────────────────────────────────────
 # make check runs every test of the ladder on the bench (about 25 minutes of Verilator on one core): the
