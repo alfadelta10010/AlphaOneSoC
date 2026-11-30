@@ -277,3 +277,21 @@ The card was inserted at about 03:00 and nothing touched it until the first run.
 | sd_cs, final sdtest | PASS |
 
 35 of the 36 runs passed; the one FAIL is the deliberate single-CMD0 control (it failed in 1 of its 2 runs, so it is a weak negative control). Not covered: a card left waiting for a CMD25 token; and the one unexplained sd_init code 1 at 21cdce5 did not recur.
+
+### Rerun at 3d9e11b (a CMD0 try counts only with a valid CMD8 answer; the drain ends a cut CMD25 with 0xFD; 17 tries, no pulse after the first failed one; sd_reboot_wa/_wb; 11-30 15:26-15:46; bitstream t1; run dirs $ARTY_WORK/tft/v6/ `seq6.sh`, $ARTY_WORK/tft/v6d/ `seq6d.sh`)
+
+Images from `git archive 3d9e11b` (`$ARTY_WORK/tft/r5/`); ab76e26 changes comments only. The card had stayed inserted since the v5 runs. Each run reloads t1 first; one board session (lock held) per sequence.
+
+| test | result |
+|---|---|
+| sw/sdtest, sw/sdmulti, sw/sdbench x2 | PASS, "cmd0 tries 1" each; sdbench read x1 78 kB/s, read x8 81, write x1 90-91, write x8 82, verify 15558144..15558271 same=1, FatFs 1 MB same=1 |
+| sw/fatfs | FAIL `f_mkdir("NEW") = 8` (FR_EXIST): the 11-29 PASS left NEW on the card; fatfs_test needs a freshly written image. Not a driver result |
+| spi_mixed, sd_init, sd_cs | PASS |
+| sd_reboot_wa (reboot 100 bytes into a CMD25 block) x2, then sw/sdtest / sd_init | PASS 2/2; sdtest after it PASS (tries 2), sd_init PASS |
+| **sd_reboot_wb** (reboot in the token wait after a whole CMD25 block) | **FAIL 3/3**, code 02 (a CMD0 R1 other than 0x01 on all 17 tries), R1 0x3F; boot 2's SD_CARD_INIT (a VALUE marker at boot 2's start shows it). sw/sdtest after each: PASS (tries 2); sd_init after it PASS |
+| sd_reboot (mid-CMD17) x2, then sw/sdtest / sd_init | PASS; sdtest tries 1 |
+| sdbench stopped by a bitstream reload after its "write x1" line (x3) or "read x8" line (x1), then sw/sdtest | sdtest PASS, tries 1 every time: the reload came after the write window, so these do not test a cut write |
+
+Diagnosis (v6d; variants of sd_reboot_w.S in `$ARTY_WORK/tft/r5d/`, not in git): with boot 2 passing at once (card left in the CMD25 token wait, `wbx`, or 100 bytes into a block, `wax`) and a bitstream reload before the next program, sw/sdtest passed with tries 1 (3/3), so on this card the reload already ends the CMD25 before sd.c runs. sd_init (SD_CARD_INIT) after `wbx` PASS 1/1, after `wax` **FAIL** 02 / 0x3F 1/1.
+
+**Known gap (driver owner's decision, documented in tests/soc/spi_drv.S and sd_reboot_w.S at ab76e26):** SD_CARD_INIT (the tests/soc driver, 400 kHz) does not recover this card from a CMD25 a soft reset left waiting for a token, and once not after a reload that followed a cut inside a block (0x3F = an R1 ending in 00 read 6 bits off, every try); cause not found. sw/common/sd.c (same bytes, 100 kHz) recovered from every state the board gave it (tries 1 or 2, 0 failures), but its 0xFD path is proven against tb/sd_spi_model.v only, since no run left a CMD25 open when it started. A CMD24 left waiting for its token is not recovered by either driver. In simulation (test-soc-spi) sd_reboot_wa and _wb pass. Possible follow-up: per-try trace build, a 100 kHz SD_CARD_INIT, 0xFD followed by 16 x 0xFF, a C test that cuts a CMD25 and calls sd_init without a reload.
