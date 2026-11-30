@@ -598,9 +598,10 @@ module tb_soc_periph;
                                       sd.errors, sd.n_cmd, sd.n_rd_blk, sdv[1], oled_fin, oled.errors);
             end else if (is_rbw) begin
                 // boot 1: init (CMD0, CMD8, sd_busy + 1 CMD55/ACMD41, CMD58) and CMD25; boot 2: init and CMD17,
-                // and _wb a second CMD17. The CMD0 and CMD12 a card in the CMD25 takes for data are not commands.
-                exp_cmds = 2 * (2 * sd_busy + 5) + 1 + ((test == "sd_reboot_wb") ? 2 : 1);
-                exp_rd = (test == "sd_reboot_wb") ? 2 : 1;
+                // and _wb a second CMD17. The CMD0 and CMD12 a card in the CMD25 takes for data are not commands;
+                // _wbh (+SD_HUNT): the first CMD0 stops the CMD25 and is lost, the drain's CMD12 comes in its busy.
+                exp_cmds = 2 * (2 * sd_busy + 5) + 1 + ((test != "sd_reboot_wa") ? 2 : 1);
+                exp_rd = (test != "sd_reboot_wa") ? 2 : 1;
                 if (!rbw_go) fail($sformatf("%s: the second boot never started (no EVENT 0x42)", test));
                 if (sd.n_rd_blk != exp_rd || sd.n_wr_blk != 1)
                     fail($sformatf("%s: sd read %0d blocks, wrote %0d; want %0d and 1", test, sd.n_rd_blk, sd.n_wr_blk, exp_rd));
@@ -635,7 +636,7 @@ module tb_soc_periph;
     initial begin
         if (!$value$plusargs("TEST=%s", test)) test = "";
         is_rb = (test == "sd_reboot_a") || (test == "sd_reboot_b");
-        is_rbw = (test == "sd_reboot_wa") || (test == "sd_reboot_wb");
+        is_rbw = (test == "sd_reboot_wa") || (test == "sd_reboot_wb") || (test == "sd_reboot_wbh");
         is_mixed = (test == "spi_mixed") || (test == "spi_mixed_skew");
         sd_used = ((test.len() >= 3 && test.substr(0, 2) == "sd_") && test != "sd_cs") || is_mixed;
         if ($value$plusargs("UART_FLOW=%d", k)) cts_pin = (k != 0);

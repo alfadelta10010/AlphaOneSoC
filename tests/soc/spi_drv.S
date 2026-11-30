@@ -356,15 +356,16 @@ sd_write_block_t:                      /* the same with the token in a5 (0xFC: a
  * the card's count by one bit, then 80 clocks; not after the first failed try (a card that was only left in a
  * transfer is in step). Before that, with CS# still low, a drain as sd.c's: CMD12 (stops a CMD18 a reboot left
  * running), 600 bytes of 0xFF (the rest of a block a reboot left being read or written), 0xFF until the card
- * returns 0xFF, then the stop tran token 0xFD (ends a CMD25 left waiting for a token; CMD12 does not), a byte
+ * returns 0xFF, then the stop tran token 0xFD (ends a CMD25 left waiting for a token; CMD12 does not), 17 bytes
  * and 0xFF until 0xFF again (each wait <= 12500 bytes, 250 ms at BAUD_ID). A try counts only when CMD8 answers
  * with the R7 echo too (a byte 0x01 in a block the card is still streaming passes as CMD0's R1). The last try
  * fails 01 (no CMD0 R1), 02 (a CMD0 R1 other than 01), 03 (a CMD8 R1 other than 01) or 04 (an R7 other than
  * 0x1AA).
- * Known gap on the Arty's 16 GB card (11-30): from a CMD25 a soft reset left waiting for a token
- * (sd_reboot_wb), and once after a bitstream reload that followed a cut inside a block, every try failed 02
- * with 0x3F (an R1 ending in 00, read 6 bits off). sw/common/sd.c sends the same bytes at 100 kHz in place of
- * 400 kHz and recovered from every state the board gave it; the cause is not found. */
+ * On the Arty's 16 GB card (11-30) a CMD25 a soft reset left waiting for a token (sd_reboot_wb, sw/sdcut
+ * sdcut2) failed every try with 02 / 0x3F while the drain sent one byte after the 0xFD: the card's bitwise token
+ * search ends the CMD25 2 bits off inside CMD0's FF 40, and the drain's 0xFD then starts a command frame that
+ * the next CMD0 completes. The 16 bytes end that frame (sw/sdcut sdcutd3 recovered at try 2, 2 of 2); see sd.c
+ * drain(). tb/sd_spi_model.v +SD_HUNT models that card (sd_init_left3h, sd_reboot_wbh). */
 .macro SD_CARD_INIT baud
     li   t0, BAUD_ID
     sw   t0, S_BAUD(s1)
@@ -432,10 +433,13 @@ sd_write_block_t:                      /* the same with the token in a5 (0xFC: a
     addi s3, s3, -1
     bnez s3, 8b
     j    10f                           /* still busy: it would take no token either */
-9:  li   a0, 0xFD                      /* stop tran, a byte, then the busy */
+9:  li   a0, 0xFD                      /* stop tran, 17 bytes, then the busy (sd.c drain()) */
     jal  ra, spi_byte
     li   a0, 0xFF
     jal  ra, spi_byte
+    la   a0, ffbuf
+    li   a2, 16
+    jal  ra, spi_tx                    /* 16 that end a command frame the 0xFD began on a card out of step */
     li   s3, 12500
 8:  li   a0, 0xFF
     jal  ra, spi_byte
