@@ -9,6 +9,8 @@
 # block 12288 is written with the drain's bytes as its tail) and sends the stop tran token 0xFD that ends
 # the CMD25, so the next CMD0 is answered. Then block 5 (untouched) and, with RB_W=2, block 12288 (written
 # in full by boot 1, read back intact) are read and checked. Fail codes as spi_drv.S, and 12 CMD25 R1.
+# The simulation passes both. On the Arty's 16 GB card (11-30) wa passes and wb fails in boot 2 (02, 0x3F on
+# every try): a known gap of SD_CARD_INIT, see spi_drv.S.
 #include "periph.h"
 #include "spi_drv.S"
 #ifndef RB_W

@@ -107,7 +107,9 @@ static int ready_wait(void)
  * Layer 7.2.4; the host waits for the card to be ready before a token), skipped when the card is still busy
  * after the first wait. A card not in a CMD25 takes the 0xFD for no command. The loop before the first CMD0 (rule 5) stops at the first 0xFF, and a read has 0xFF bytes
  * before its token. A block a reset cut off is completed with these bytes and so written with that tail (CRC is
- * off in SPI mode). A card left waiting for a CMD24's token 0xFE is not covered: only a block ends that. */
+ * off in SPI mode). A card left waiting for a CMD24's token 0xFE is not covered: only a block ends that.
+ * The 0xFD path is proven against tb/sd_spi_model.v only: on the Arty's 16 GB card (11-30) a bitstream reload
+ * had already ended a cut CMD25 before sd_init ran (first CMD0 answered), and sd_init never failed there. */
 static void drain(void)
 {
     xfer(0xFF);
