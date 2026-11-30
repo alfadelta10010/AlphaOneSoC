@@ -39,6 +39,7 @@ int main(void)
 {
     int rc = sd_init();
     printf("sdmulti: init rc=%d sdhc=%d\n", rc, sd_sdhc);
+    printf("sdmulti: cmd0 tries %d.\n", sd_cmd0_tries);
     if (rc)
         return 0;
     printf("sdmulti: rx baud %d\n", sd_rx_baud);

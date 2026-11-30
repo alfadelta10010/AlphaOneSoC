@@ -1,0 +1,18 @@
+# SDHC card a reset left in a CMD25 to block 7000, 100 bytes into block 7000's data (the drain completes the block) (+SD_LEFT=4): the first CMD0 goes unanswered, sd_init's drain ends the CMD25 with the stop tran token 0xFD, the next CMD0 is answered, and every request is right
++ sd_spi_model: the left CMD25 stopped by 0xFD
++ sdtest: init rc=0 sdhc=1
++ sdtest: cmd0 tries 2.
++ sdtest: rx baud 1
++ sdtest: read 0 rc=0 b0=eb b510=55 b511=aa
++ sdtest: read 4095 rc=0
++ sdtest: read 123 rc=0
++ sdtest: write 5000 rc=0
++ sdtest: readback 5000 rc=0 match=1
++ sdtest: write 8191 rc=0
++ sdtest: readback 8191 rc=0 match=1
++ sdtest: read 8192 rc=1
++ sdtest: write 8192 rc=1
++ sdtest: rx baud at the end 1
++ sdtest: done
++ 0 errors, 2 expected
+- ERROR

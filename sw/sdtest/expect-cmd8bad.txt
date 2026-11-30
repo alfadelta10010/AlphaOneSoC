@@ -1,5 +1,6 @@
-# CMD8's R7 does not echo the check pattern: init fails with 2
+# CMD8's R7 does not echo the check pattern: every one of sd_init's 17 tries fails at CMD8 (a drain, then the next try), and init fails with 2
 + sdtest: init rc=2
++ sdtest: cmd0 tries 17.
 - sdtest: read
 + 0 errors, 0 expected
 - ERROR

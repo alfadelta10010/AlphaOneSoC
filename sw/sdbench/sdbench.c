@@ -4,13 +4,14 @@
  * FAT_PASSES times (64: 1 MB) in 4 KB f_reads. The raw part reads blocks 0 to 255 and writes 128 blocks at half
  * the card (sd_blocks from the CSD; blocks 7168 to 7295 of a card of 8192 blocks or of unknown size), and what was
  * there is lost; the FatFs part only reads, so the program can be run again on the same card. Each line gives rc,
- * the cycles and kB/s (1000 bytes). It also builds against an sd.c without sd_rx_baud (it prints -1 then), to compare drivers
- * on the same card. */
+ * the cycles and kB/s (1000 bytes). It also builds against an sd.c without sd_rx_baud or sd_cmd0_tries (it
+ * prints -1 then), to compare drivers on the same card. */
 #include "soc.h"
 #include "ff.h"
 
 extern int printf(const char *, ...);
 extern int sd_rx_baud __attribute__((weak));
+extern int sd_cmd0_tries __attribute__((weak));
 
 #ifndef FAT_PASSES
 #define FAT_PASSES 64
@@ -36,6 +37,7 @@ int main(void)
 {
     int rc = sd_init();
     printf("sdbench: init rc=%d sdhc=%d blocks=%u\n", rc, sd_sdhc, (unsigned)sd_blocks);
+    printf("sdbench: cmd0 tries %d.\n", &sd_cmd0_tries ? sd_cmd0_tries : -1);
     if (rc)
         return 0;
     printf("sdbench: rx baud %d\n", &sd_rx_baud ? sd_rx_baud : -1);

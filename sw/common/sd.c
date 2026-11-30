@@ -5,7 +5,10 @@
  * during identification). Blocks are 512 bytes; an SDHC card is addressed by block
  * number (32 bits: SDHC and SDXC cards up to 2 TB), a standard-capacity one by byte (at most 2 GB: a block
  * number from 0x800000 up would wrap the 32-bit byte address, so sd_read and sd_write refuse it). CRC is off in SPI mode except for CMD0
- * and CMD8. */
+ * and CMD8. sd.c is the single owner of GPIO OUT while it runs: cs_low, cs_high and sck_pulse read OUT and write
+ * it back, which an interrupt handler writing OUT in between (OLED D/C# or RES#, an LED) would undo.
+ * sd_init's worst case: with no card about 0.8 s (16 failed tries of about 50 ms at 103 kHz), with a card that
+ * holds DO low (stuck busy) about 4.8 s (each failed try also waits out the 250 ms busy limit once). */
 #include "soc.h"
 
 /* SCK = CLK_HZ / (2 (BAUD + 1)). Identification: the largest BAUD whose SCK
@@ -30,15 +33,21 @@
 #ifndef SD_TX_BAUD
 #define SD_TX_BAUD      1u
 #endif
-/* CMD0 is sent up to SD_CMD0_TRIES times: a card just powered or inserted can answer the first CMD0 with a
- * glitch byte or not at all (a 16 GB SDHC card on the Arty, 3 of 3 first runs), as most drivers allow for. That
- * card's bad answers (0x3F, 0x7F, 0x2F) were R1s read 5, 6 and 3 bits out of step, and once out of step it
+/* CMD0 and CMD8 are tried up to SD_CMD0_TRIES times: a card just powered or inserted can answer the first CMD0
+ * with a glitch byte or not at all (a 16 GB SDHC card on the Arty, 3 of 3 first runs), as most drivers allow for.
+ * That card's bad answers (0x3F, 0x7F, 0x2F) were R1s read 5, 6 and 3 bits out of step, and once out of step it
  * stayed so for every CMD0 (whole bytes keep the step): it frames commands on its own count of SCK rises, which
  * a CS# edge does not restart. So between tries one SCK pulse goes out with every CS# high (sck_pulse), which
- * moves the card's count by one bit: 8 tries see every step. Then 80 clocks with CS# high. Before the pulse, with
- * CS# still low, drain() takes a card out of a transfer a reset left running (a reboot in the middle of a CMD17 at
- * BAUD 255 on the Arty: the next sd_init read that block's data in place of every R1). */
-#define SD_CMD0_TRIES   10
+ * moves the card's count by one bit, then 80 clocks with CS# high. Before that, with CS# still low, drain() takes
+ * a card out of a transfer a reset left running (a reboot in the middle of a CMD17 at BAUD 255 on the Arty: the
+ * next sd_init read that block's data in place of every R1; or of a CMD25). The first failed try gets no pulse:
+ * a card that failed only because it was still in a transfer is in step, and a pulse would cost it 7 more tries.
+ * So 9 tries see every step after a drain, and 17 two full walks. A try counts only when CMD8 answers too (R1
+ * 0x01 and the R7 echo, or R1 0x05 from a v1 card): a byte 0x01 in a block a card is still streaming passes as
+ * CMD0's R1, and then CMD8 reads data. sd_cmd0_tries is the number of tries the last sd_init used. */
+#define SD_CMD0_TRIES   17
+
+int sd_cmd0_tries;
 
 int sd_sdhc;
 uint32_t sd_blocks;                     /* the card's size in blocks from its CSD (version 2 only); 0 = not known */
@@ -80,11 +89,25 @@ static uint8_t xfer(uint8_t b)
     return SPI(GPIO_RXDATA) & 0xFF;
 }
 
+/* 0xFF until the card returns 0xFF (DO high: not busy), at most 250 ms. 1 = ready. */
+static int ready_wait(void)
+{
+    uint32_t t = (uint32_t)mtime_read();
+    while (xfer(0xFF) != 0xFF)
+        if ((uint32_t)mtime_read() - t >= CLK_HZ / 4u)
+            return 0;
+    return 1;
+}
+
 /* After a failed CMD0, CS# low: CMD12 (it stops a CMD18 stream; a card not in one ignores it or answers an
  * illegal command), 600 bytes of 0xFF (the rest of a block being read, N_AC + token + 512 + CRC16, or the
- * tail of one being written, and the CMD12 stuff byte and R1), then 0xFF until the card returns 0xFF (the busy
- * of CMD12 or of a write), at most 250 ms. The loop before the first CMD0 (rule 5) stops at the first 0xFF, and
- * a read has 0xFF bytes before its token. */
+ * tail of one being written, and the CMD12 stuff byte and R1), then ready_wait (the busy of CMD12 or of a
+ * written block). Then the stop tran token 0xFD, a byte and ready_wait again: in SPI mode a CMD25 ends only with
+ * it, not with CMD12, and only while the card waits for a token, so after the block and its busy (SD Physical
+ * Layer 7.2.4; the host waits for the card to be ready before a token), skipped when the card is still busy
+ * after the first wait. A card not in a CMD25 takes the 0xFD for no command. The loop before the first CMD0 (rule 5) stops at the first 0xFF, and a read has 0xFF bytes
+ * before its token. A block a reset cut off is completed with these bytes and so written with that tail (CRC is
+ * off in SPI mode). A card left waiting for a CMD24's token 0xFE is not covered: only a block ends that. */
 static void drain(void)
 {
     xfer(0xFF);
@@ -94,9 +117,11 @@ static void drain(void)
     xfer(0x61);                          /* CRC7 of CMD12 with argument 0 */
     for (int i = 0; i < 600; i++)
         xfer(0xFF);
-    uint32_t t = (uint32_t)mtime_read();
-    while (xfer(0xFF) != 0xFF && (uint32_t)mtime_read() - t < CLK_HZ / 4u)
-        ;
+    if (!ready_wait())                   /* still busy: it would take no token either */
+        return;
+    xfer(0xFD);                          /* stop tran */
+    xfer(0xFF);                          /* one byte before the busy, as sd_write_blocks */
+    ready_wait();
 }
 
 /* A command and its R1 (the first byte with bit 7 clear), CS# left low. */
@@ -137,46 +162,51 @@ int sd_init(void)
     SPI(GPIO_SPICTL) = 1;
     for (int i = 0; i < 10; i++)         /* 80 clocks with CS# high */
         xfer(0xFF);
-    /* A card left in the middle of a block (rule 5): clock 0xFF with CS# low until it answers
-     * 0xFF. The bytes complete a write block that was being received, so that sector is then
-     * written with an 0xFF tail; and a card still busy programming for longer than these
-     * 520 bytes (4 ms at 122 kHz, a write can take 250 ms) is sent CMD0 while busy. */
+    /* Rule 5: clock 0xFF with CS# low until the card answers 0xFF (at most 520 bytes), which waits out a card
+     * still busy programming. It stops at the first 0xFF, so it ends no transfer: a card receiving a block, or
+     * one in a read's N_AC bytes, already answers 0xFF. drain() after a failed try does that. */
     cs_low();
     for (int i = 0; i < 520 && xfer(0xFF) != 0xFF; i++)
         ;
     cs_high();
     xfer(0xFF);
 
+    uint32_t hcs = 0;                    /* a v1 card is told HCS = 0 */
     for (int i = 0; ; i++) {
+        int rc = 1;                      /* this try's failure: 1 = CMD0, 2 = CMD8 */
+        sd_cmd0_tries = i + 1;
         cs_low();
         r = cmd(0, 0, 0x95);
-        if (r != 0x01 && i < SD_CMD0_TRIES - 1)
-            drain();
-        cs_high();
-        if (r == 0x01)
+        if (r == 0x01) {
+            cs_high();
+            xfer(0xFF);
+            cs_low();
+            r = cmd(8, 0x1AA, 0x87);
+            rc = 2;
+            if (r == 0x01) {             /* v2: R7 returns the voltage and check pattern */
+                uint32_t v = 0;
+                for (int k = 0; k < 4; k++)
+                    v = (v << 8) | xfer(0xFF);
+                if ((v & 0xFFF) == 0x1AA) {
+                    hcs = 0x40000000;
+                    rc = 0;
+                }
+            } else if (r == 0x05) {      /* v1: "illegal command", in idle */
+                rc = 0;
+            }
+        }
+        if (rc == 0)
             break;
-        if (i == SD_CMD0_TRIES - 1)
-            return 1;
-        sck_pulse();
+        if (i == SD_CMD0_TRIES - 1) {
+            cs_high();
+            return rc;
+        }
+        drain();
+        cs_high();
+        if (i > 0)
+            sck_pulse();
         for (int j = 0; j < 10; j++)
             xfer(0xFF);
-    }
-    xfer(0xFF);
-    cs_low();
-    r = cmd(8, 0x1AA, 0x87);
-    uint32_t hcs = 0;                    /* a v1 card is told HCS = 0 */
-    if (r == 0x01) {                     /* v2: R7 returns the voltage and check pattern */
-        uint32_t v = 0;
-        for (int i = 0; i < 4; i++)
-            v = (v << 8) | xfer(0xFF);
-        if ((v & 0xFFF) != 0x1AA) {
-            cs_high();
-            return 2;
-        }
-        hcs = 0x40000000;
-    } else if (!(r & 0x04)) {            /* not v2 and not "illegal command" (v1): no card */
-        cs_high();
-        return 2;
     }
     cs_high();
     xfer(0xFF);

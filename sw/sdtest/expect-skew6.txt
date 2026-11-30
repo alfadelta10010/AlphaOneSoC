@@ -1,6 +1,7 @@
-# SDHC card 6 bits out of step (+SD_SKEW=6, the Arty card's 0x7F): back in step after 2 SCK pulses (the 3rd CMD0), and every request is right
+# SDHC card 6 bits out of step (+SD_SKEW=6, the Arty card's 0x7F): back in step after 2 SCK pulses (none after the first try: the 4th CMD0), and every request is right
 + sd_spi_model: card back in step after
 + sdtest: init rc=0 sdhc=1
++ sdtest: cmd0 tries 4.
 + sdtest: rx baud 1
 + sdtest: read 0 rc=0 b0=eb b510=55 b511=aa
 + sdtest: read 4095 rc=0

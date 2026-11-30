@@ -34,6 +34,7 @@ int main(void)
 {
     int rc = sd_init();
     printf("sdtest: init rc=%d sdhc=%d\n", rc, sd_sdhc);
+    printf("sdtest: cmd0 tries %d.\n", sd_cmd0_tries);
     if (rc)
         return 0;
     printf("sdtest: rx baud %d\n", sd_rx_baud);  /* 1 if the CSD read at BAUD 1 matched the BAUD 2 copy, else 2 */

@@ -1,6 +1,7 @@
 # SDHC card a reset left in a CMD17 of block 5 (+SD_LEFT=1: it ignores every command until the block is clocked out, as after sd_reboot on the Arty): the first CMD0 reads block data, sd_init's drain clocks the block out, the next CMD0 is answered, and every request is right
 + sd_spi_model: the left CMD17 read clocked out
 + sdtest: init rc=0 sdhc=1
++ sdtest: cmd0 tries 2.
 + sdtest: rx baud 1
 + sdtest: read 0 rc=0 b0=eb b510=55 b511=aa
 + sdtest: read 4095 rc=0

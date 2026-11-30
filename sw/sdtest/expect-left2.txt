@@ -1,6 +1,7 @@
 # SDHC card a reset left in a CMD18 stream from block 5 (+SD_LEFT=2: it takes only CMD12): the first CMD0 reads block data, sd_init's drain stops the stream with CMD12 and clocks out its busy, the next CMD0 is answered, and every request is right
 + sd_spi_model: the left CMD18 stream stopped by CMD12
 + sdtest: init rc=0 sdhc=1
++ sdtest: cmd0 tries 2.
 + sdtest: rx baud 1
 + sdtest: read 0 rc=0 b0=eb b510=55 b511=aa
 + sdtest: read 4095 rc=0

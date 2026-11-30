@@ -1,5 +1,6 @@
-# SDHC card whose first 10 CMD0s fail (+SD_CMD0BAD=10): sd_init gives up after its 10 tries with 1 and nothing else runs
+# SDHC card whose first 17 CMD0s fail (+SD_CMD0BAD=17): sd_init gives up after its 17 tries with 1 and nothing else runs
 + sdtest: init rc=1
++ sdtest: cmd0 tries 17.
 - sdtest: read
 + 0 errors, 0 expected
 - ERROR
