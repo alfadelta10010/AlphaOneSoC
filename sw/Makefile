@@ -295,7 +295,8 @@ SDTESTS := sdhc: sdsc:+SD_SDSC v1:+SD_V1 rderr:+SD_RDERR=123 wrerr:+SD_WRRESP=0d
            big32g:+SD_SPARSE,+SD_BLKS=67108864 big1t:+SD_SPARSE,+SD_BLKS=2147483648 rdcrc:+SD_RDCRC=123 sdscbig:+SD_SDSC,+SD_SPARSE,+SD_BLKS=4194304 \
            rt50:+SD_RT=50 cmd0bad:+SD_CMD0BAD=16 cmd0never:+SD_CMD0BAD=17 skew1:+SD_SKEW=1 skew6:+SD_SKEW=6 \
            left1:+SD_LEFT=1 left2:+SD_LEFT=2 left3:+SD_LEFT=3 left4:+SD_LEFT=4 left5:+SD_LEFT=5 left6:+SD_LEFT=6 \
-           left1k0:+SD_LEFT=1,+SD_SKEW=0 left3k0:+SD_LEFT=3,+SD_SKEW=0 left4k0:+SD_LEFT=4,+SD_SKEW=0 left5k0:+SD_LEFT=5,+SD_SKEW=0
+           left1k0:+SD_LEFT=1,+SD_SKEW=0 left3k0:+SD_LEFT=3,+SD_SKEW=0 left4k0:+SD_LEFT=4,+SD_SKEW=0 left5k0:+SD_LEFT=5,+SD_SKEW=0 \
+           left3h:+SD_LEFT=3,+SD_HUNT left1h:+SD_LEFT=1,+SD_HUNT
 .PHONY: run-sdtest-all
 run-sdtest-all: sdtest $(BUILD)/$(BENCH)/sim $(sdtest_RUNDEP)
 	@for v in $(SDTESTS); do n=$${v%%:*}; a=$$(echo "$${v#*:}" | tr ',' ' '); \
@@ -334,7 +335,8 @@ $(eval $(call PAYLOAD,sdbench))
 .PHONY: sdbench run-sdbench
 
 # A CMD25 cut by a soft reboot with no reload (sdcut/sdcut.c): sdcut1 leaves the card 100 bytes into a block,
-# sdcut2 after a whole block, waiting for the next token; the second boot's sd_init must recover it.
+# sdcut2 after a whole block, waiting for the next token; the second boot's sd_init must recover it. sdcut2h:
+# sdcut2 on a card that finds tokens and command starts bit by bit (+SD_HUNT), as the Arty's did.
 sdcut1_SRC     := sdcut/sdcut.c
 sdcut1_CFLAGS  := -DCUT=1
 sdcut1_EXPECT  := sdcut/expect-1.txt
@@ -347,7 +349,13 @@ sdcut2_EXPECT  := sdcut/expect-2.txt
 sdcut2_RUNDEP  := $(BUILD)/fatfs/disk-fat12.hex
 sdcut2_RUNARGS := +SD_IMAGE=$(BUILD)/fatfs/disk-fat12.hex
 $(eval $(call PAYLOAD,sdcut2))
-$(BUILD)/sdcut1/sdcut1.elf $(BUILD)/sdcut2/sdcut2.elf: common/sd.c   # sdcut.c includes it
+sdcut2h_SRC     := sdcut/sdcut.c
+sdcut2h_CFLAGS  := -DCUT=2
+sdcut2h_EXPECT  := sdcut/expect-2h.txt
+sdcut2h_RUNDEP  := $(BUILD)/fatfs/disk-fat12.hex
+sdcut2h_RUNARGS := +SD_IMAGE=$(BUILD)/fatfs/disk-fat12.hex +SD_HUNT
+$(eval $(call PAYLOAD,sdcut2h))
+$(BUILD)/sdcut1/sdcut1.elf $(BUILD)/sdcut2/sdcut2.elf $(BUILD)/sdcut2h/sdcut2h.elf: common/sd.c   # sdcut.c includes it
 # Board diagnosis builds of sdcut2 (DIAG in sdcut.c): per-try logs, rounds every 5 s for 3 minutes; 1 = as sd.c,
 # 2 = the SCK pulse with the card selected, 3 = 2 and 16 x 0xFF after the drain's 0xFD. Not run on the bench.
 sdcutd1_SRC    := sdcut/sdcut.c
@@ -387,6 +395,7 @@ check:
 	$(MAKE) run-sdmulti-all
 	$(MAKE) run-sdcut1
 	$(MAKE) run-sdcut2
+	$(MAKE) run-sdcut2h
 	tools/loader_neg.sh
 	tools/ddr_matrix.sh
 	@echo "make check: everything passed"

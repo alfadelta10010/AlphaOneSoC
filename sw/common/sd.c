@@ -102,14 +102,20 @@ static int ready_wait(void)
 /* After a failed CMD0, CS# low: CMD12 (it stops a CMD18 stream; a card not in one ignores it or answers an
  * illegal command), 600 bytes of 0xFF (the rest of a block being read, N_AC + token + 512 + CRC16, or the
  * tail of one being written, and the CMD12 stuff byte and R1), then ready_wait (the busy of CMD12 or of a
- * written block). Then the stop tran token 0xFD, a byte and ready_wait again: in SPI mode a CMD25 ends only with
- * it, not with CMD12, and only while the card waits for a token, so after the block and its busy (SD Physical
- * Layer 7.2.4; the host waits for the card to be ready before a token), skipped when the card is still busy
- * after the first wait. A card not in a CMD25 takes the 0xFD for no command. The loop before the first CMD0 (rule 5) stops at the first 0xFF, and a read has 0xFF bytes
- * before its token. A block a reset cut off is completed with these bytes and so written with that tail (CRC is
- * off in SPI mode). A card left waiting for a CMD24's token 0xFE is not covered: only a block ends that.
- * The 0xFD path is proven against tb/sd_spi_model.v only: on the Arty's 16 GB card (11-30) a bitstream reload
- * had already ended a cut CMD25 before sd_init ran (first CMD0 answered), and sd_init never failed there. */
+ * written block). Then the stop tran token 0xFD, 17 bytes and ready_wait again: in SPI mode a CMD25 ends only
+ * with it, not with CMD12, and only while the card waits for a token, so after the block and its busy (SD
+ * Physical Layer 7.2.4; the host waits for the card to be ready before a token), skipped when the card is still
+ * busy after the first wait. The loop before the first CMD0 (rule 5) stops at the first 0xFF, and a read has
+ * 0xFF bytes before its token. A block a reset cut off is completed with these bytes and so written with that
+ * tail (CRC is off in SPI mode). A card left waiting for a CMD24's token 0xFE is not covered: only a block ends
+ * that.
+ * Why 17 bytes after the 0xFD, not 1 (the Arty's 16 GB card, 11-30, sw/sdcut sdcutd1..3): a card left waiting
+ * for a CMD25 token searches for the token bit by bit, so the FF 40 of the first CMD0 already holds a stop tran
+ * 2 bits off; the CMD25 ends there and the card is busy for that try, then out of step. To a card not in a CMD25
+ * the drain's 0xFD is then no token: its trailing 01 starts a command frame (CMD63, all-ones argument), and if
+ * CS# rises before the frame's 48 bits are in, the next CMD0 completes it and is lost, the same way on every
+ * try. 16 more bytes with CS# low complete the frame and its R1 (N_CR <= 8), so the next CMD0 is framed right.
+ * tb/sd_spi_model.v +SD_HUNT models that card (sw/sdtest left3h and left1h, sw/sdcut sdcut2h). */
 static void drain(void)
 {
     xfer(0xFF);
@@ -122,7 +128,8 @@ static void drain(void)
     if (!ready_wait())                   /* still busy: it would take no token either */
         return;
     xfer(0xFD);                          /* stop tran */
-    xfer(0xFF);                          /* one byte before the busy, as sd_write_blocks */
+    for (int i = 0; i < 17; i++)         /* the byte before the busy, and 16 that end a frame the 0xFD began */
+        xfer(0xFF);
     ready_wait();
 }
 
