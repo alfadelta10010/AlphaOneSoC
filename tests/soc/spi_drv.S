@@ -319,6 +319,8 @@ sd_fill_exp:
     ret
 
 sd_write_block:                        /* a0 = L, a1 = xor mask; after the CMD24 R1: gap, token, 512, CRC16, response, busy */
+    li   a5, 0xFE
+sd_write_block_t:                      /* the same with the token in a5 (0xFC: a CMD25 block) */
     mv   s8, ra
     jal  ra, sd_fill                   /* blkbuf and t2 = CRC16 */
     la   t3, crcbuf
@@ -327,7 +329,7 @@ sd_write_block:                        /* a0 = L, a1 = xor mask; after the CMD24
     sb   t2, 1(t3)
     li   a0, 0xFF
     jal  ra, spi_byte
-    li   a0, 0xFE
+    mv   a0, a5
     jal  ra, spi_byte
     la   a0, blkbuf
     li   a2, 512
@@ -348,12 +350,16 @@ sd_write_block:                        /* a0 = L, a1 = xor mask; after the CMD24
     ret
 
 /* power-up to ready: 80 clocks, CMD0, CMD8, ACMD41, CMD58; leaves CS# low at BAUD `\baud`.
- * CMD0 up to 10 times, as sw/common/sd.c: a card can frame commands bits out of step with ours (a 16 GB SDHC
- * card on the Arty answered 0x7F and 0x2F, R1s read 6 and 3 bits off), so between tries one SCK pulse goes out
- * from the GPIO side with every CS# high (EN = 0: OUT bits 3 and 1 drive SCK and MOSI), which moves the
- * card's count by one bit, then 80 clocks. Before the pulse, with CS# still low, a drain as sd.c's: CMD12 (stops
- * a CMD18 a reboot left running), 600 bytes of 0xFF (the rest of a block a reboot left being read or written),
- * then 0xFF until the card returns 0xFF (<= 5000 bytes). The last try fails 01 (no R1) or 02 (an R1 other than 01). */
+ * CMD0 and CMD8 up to 17 times, as sw/common/sd.c: a card can frame commands bits out of step with ours (a 16
+ * GB SDHC card on the Arty answered 0x7F and 0x2F, R1s read 6 and 3 bits off), so between tries one SCK pulse
+ * goes out from the GPIO side with every CS# high (EN = 0: OUT bits 3 and 1 drive SCK and MOSI), which moves
+ * the card's count by one bit, then 80 clocks; not after the first failed try (a card that was only left in a
+ * transfer is in step). Before that, with CS# still low, a drain as sd.c's: CMD12 (stops a CMD18 a reboot left
+ * running), 600 bytes of 0xFF (the rest of a block a reboot left being read or written), 0xFF until the card
+ * returns 0xFF, then the stop tran token 0xFD (ends a CMD25 left waiting for a token; CMD12 does not), a byte
+ * and 0xFF until 0xFF again (each wait <= 12500 bytes, 250 ms at BAUD_ID). A try counts only when CMD8 answers
+ * with the R7 echo too (a byte 0x01 in a block the card is still streaming passes as CMD0's R1). The last try
+ * fails 01 (no CMD0 R1), 02 (a CMD0 R1 other than 01), 03 (no CMD8 R1) or 04 (an R7 other than 0x1AA). */
 .macro SD_CARD_INIT baud
     li   t0, BAUD_ID
     sw   t0, S_BAUD(s1)
@@ -366,22 +372,43 @@ sd_write_block:                        /* a0 = L, a1 = xor mask; after the CMD24
     li   a2, 10
     jal  ra, spi_tx                    /* 80 clocks with CS# high and DI high */
     OUTW OUT_SD_SEL
-    li   s2, 10                        /* CMD0 tries */
+    li   s2, 17                        /* tries */
 3:  li   a0, 0
     li   a1, 0
     li   a2, 0x95
     jal  ra, sd_cmd
     jal  ra, sd_r1_try
-    li   t0, 0x01
-    beq  a0, t0, 4f
-    addi s2, s2, -1
-    bnez s2, 2f
     mv   a7, a0
-    li   a6, 0x01
+    li   a6, 0x01                      /* the fail code, if this is the last try */
     andi t0, a0, 0x80
-    bnez t0, 1f
+    bnez t0, 5f
     li   a6, 0x02
-1:  j    test_fail
+    li   t0, 0x01
+    bne  a0, t0, 5f
+    li   a0, 8
+    li   a1, 0x1AA
+    li   a2, 0x87
+    jal  ra, sd_cmd
+    jal  ra, sd_r1_try
+    mv   a7, a0
+    li   a6, 0x03
+    andi t0, a0, 0x80
+    bnez t0, 5f
+    li   s3, 0
+    li   s4, 4
+7:  li   a0, 0xFF
+    jal  ra, spi_byte
+    slli s3, s3, 8
+    or   s3, s3, a0
+    addi s4, s4, -1
+    bnez s4, 7b
+    mv   a7, s3
+    li   a6, 0x04                      /* R7: 00 00 01 AA (the R1 byte is not part of it) */
+    li   t0, 0x1AA
+    beq  s3, t0, 4f
+5:  addi s2, s2, -1
+    bnez s2, 2f
+    j    test_fail
 2:  li   a0, 12                        /* the drain: CMD12, CRC7 0x61 */
     li   a1, 0
     li   a2, 0x61
@@ -392,14 +419,29 @@ sd_write_block:                        /* a0 = L, a1 = xor mask; after the CMD24
     jal  ra, spi_tx
     addi s3, s3, -1
     bnez s3, 8b
-    li   s3, 5000
+    li   s3, 12500
 8:  li   a0, 0xFF
     jal  ra, spi_byte
     li   t0, 0xFF
     beq  a0, t0, 9f
     addi s3, s3, -1
     bnez s3, 8b
-9:  OUTW OUT_DESEL
+    j    10f                           /* still busy: it would take no token either */
+9:  li   a0, 0xFD                      /* stop tran, a byte, then the busy */
+    jal  ra, spi_byte
+    li   a0, 0xFF
+    jal  ra, spi_byte
+    li   s3, 12500
+8:  li   a0, 0xFF
+    jal  ra, spi_byte
+    li   t0, 0xFF
+    beq  a0, t0, 9f
+    addi s3, s3, -1
+    bnez s3, 8b
+9:
+10: OUTW OUT_DESEL
+    li   t0, 16
+    beq  s2, t0, 6f                    /* the first failed try: no pulse */
     sw   zero, G_CTRL(s1)              /* EN 0: SCK stays at its idle level 1 */
     OUTW (OUT_DESEL|0x0A)              /* SCK and MOSI high from OUT */
     DELAY 263
@@ -409,27 +451,12 @@ sd_write_block:                        /* a0 = L, a1 = xor mask; after the CMD24
     DELAY 263
     li   t0, 1
     sw   t0, G_CTRL(s1)                /* EN with every CS# high: SCK at CPOL = 1, where it is */
-    la   a0, ffbuf
+6:  la   a0, ffbuf
     li   a2, 10
     jal  ra, spi_tx                    /* 80 clocks with CS# high */
     OUTW OUT_SD_SEL
     j    3b
 4:
-    li   a0, 8
-    li   a1, 0x1AA
-    li   a2, 0x87
-    jal  ra, sd_cmd
-    li   a3, 0x03
-    jal  ra, sd_r1
-    li   s3, 0
-    li   s4, 4
-7:  li   a0, 0xFF
-    jal  ra, spi_byte
-    slli s3, s3, 8
-    or   s3, s3, a0
-    addi s4, s4, -1
-    bnez s4, 7b
-    CHECK s3, 0x1AA, 0x04              /* R7: 00 00 01 AA (the R1 byte is not part of it) */
     li   s2, 1000
 6:  li   a0, 55
     li   a1, 0
