@@ -4,7 +4,7 @@
 // and the host could change: ui_in bits, the UART line into ui_in[3], and rst_n (a pulse).
 //
 //  * decodes the SoC's own UART TX (uo_out[4]) at BITCLK clocks per bit: frames 0x10 code (a cue), 0x11 w32 (VALUE);
-//  * on the n-th cue (n = 0..15) runs table entry n (tA, tB, tC, written by the host over the bridge, word address 0x40 + 3 n):
+//  * on the n-th cue (n = 0..15) runs table entry n (tA, tB, tC, ..., written by the host over the bridge, word address 0x40 + 8 n + j, j = 0 tA, 1 tB, 2 tC):
 //      tA = {fe_set, fe_clr, fv_set, fv_clr}  force-enable / force-value bits of ui_in (bit 3 is the UART, never forced)
 //      tB[3:0]  tx mode: 0 none, 1 byte TXBYTE, 2 byte = low byte of the last VALUE, 3 byte 'a' + cue index,
 //               4 pattern 0x20 + (7 k + 3) mod 95 for tB[15:8] characters (held while CTS_EN and uo_out[5] is high)

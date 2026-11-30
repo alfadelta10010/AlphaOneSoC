@@ -19,7 +19,8 @@ at 52.63 MHz (the shipped 19 ns clock). Only `rf_top` is replaced (`rtl/rf_top_f
 ## Build (sandbox, Vivado)
     make manifest PINDIR=~/regr/fpga-arty/a1/pin           # sha256 of every pin file == git's blob at PIN
     ~/regr/slot.sh --big make bit BOARD=100t F_MHZ=52.63 PINDIR=...   # build/arty.bit, timing.rpt, util.rpt, drc.rpt
-Copy `build/arty.bit` back with scp if needed. `BOARD=35t` builds for xc7a35ticsg324-1L (same pins). `F_MHZ` in 52.63 | 50 | 40 | 31.25.
+Copy `build/arty.bit` back with scp if needed. `BOARD=35t` builds for xc7a35ticsg324-1L (same pins). `F_MHZ` in 52.63 | 50 | 40 | 31.25 | 55.56 | 58.82 | 62.5.
+Every build reads `arty_io.xdc` (the JB pad bounds); `IO_CONSTR=0` in the environment leaves it out, for the unconstrained experiments below only (such builds stall after word 3 on several placements).
 
 ## Program, flash, capture
     make prog BOARD=100t SERIAL=210319B9B2B6               # sandbox, openFPGALoader, volatile
@@ -44,7 +45,7 @@ value such as the cache loop ticks).
 ## NOT 1-to-1 with the tapeout
 * `rf_top` is LUTRAM, not the sky130 macro (timing and hold differ), also inside the cache.
 * FPGA pads, IO timing and the Pmod cable at 52.63 MHz; `DDR_CAP`'s passing set will differ from the ASIC.
-  The JB paths have no input/output delay constraints (no number can be justified); no false or multicycle paths inside the SoC.
+  The JB pad paths are bounded with set_max_delay -datapath_only (`arty_io.xdc`), not set_input_delay / set_output_delay: placement guards set from builds that pass on the board, not a proof (the slow-corner sum is over 19 ns, see the file). No false or multicycle paths inside the SoC.
 * The FPGA starts flops at 0 (the random-init sim covers it).
 * The clock comes from the MMCM, not the RP2350.
 * `ena` is tied to 1.
@@ -69,7 +70,7 @@ streaming) stand in for SW0 / SW1 when nobody can flip the switches: `make bit F
 
 ## Board results (Arty A7-100T, QSPI Pmod on JB, 52.63 MHz unless stated; run dirs on the sandbox ~/regr/fpga-arty/a1/)
 Scripts: `scripts/board/` (s1.sh = Set 1 vs golden, set2run.sh, loop.sh = repeat, vjob2.sh + chain_builds.sh = Vivado variants, vguard.sh = RAM guard).
-Bitstreams are built with `IO_CONSTR=1` (arty_io.xdc) unless noted. DDR_CAP mask: sim 0x3 / cap 1; board 0x6 / cap 2 (real pad and cable delay shifts the window by one step).
+Bitstreams are built with arty_io.xdc (`IO_CONSTR=1` then; the default since 11-30) unless noted. DDR_CAP mask: sim 0x3 / cap 1; board 0x6 / cap 2 (real pad and cable delay shifts the window by one step).
 
 | bitstream | firmware | result | DDR_CAP mask |
 |---|---|---|---|
@@ -120,6 +121,23 @@ The IN_DELAY pair proves the rd_late RTL path on hardware: at the same added rou
 | f50 / f40 / f31 | c6fe075 | F_MHZ 50 / 40 / 31.25 | 34f4e9d2698f / bbe94c10c3ee / 9818e6dce986 | 1.007 / 0.022; 1.036 / 0.043; 0.350 / 0.036 |
 | e1_rl0 / e1_rl1 | e2291a7 | IN_DELAY=1, RDLATE 0 / 1 | ce36456e42e0 / d3b99520f679 | 1.502 / 0.032; 0.891 / 0.036 |
 | e2_rl0 / e2_rl1 | e2291a7 | IN_DELAY=2, RDLATE 0 / 1 | ca1fb4d52b69 / 665d74d775b1 | 0.842 / 0.072; 1.187 / 0.024 |
+Tree SHAs above are the retired clone's (pre-rebase); its trees survive as sandbox copies `~/regr/fpga-arty/a1/tree-<sha>`. Their fpga/arty
+matches these branch commits byte for byte (git blob hashes, 2026-11-30; Vivado scratch files left in the copies ignored); src/ is the pin
+(e48041b) in every build:
+
+| clone SHA | branch commit | used for |
+|---|---|---|
+| c6fe075 | c674aea | fA, fB, fC, fRL, fNS, fBOTH, f50/f40/f31: Set 1, Set 2, WO-A2 C1 (Linux, benchmarks, memsoak) and every TFT/SD row |
+| e2291a7 | 0d7988e | e1_*, e2_* (IN_DELAY) |
+| 45b6471 | 2c0bf71 | good_base2, fail_rl1b, pIO3* |
+| 961b09c | 3d1e569 | baseline_961b09c |
+| a3b4300, 27533f5, 859e581 | a03a970, 9a45d98, 71eaa12 | `scripts/board/try.sh` and debug runs |
+| (C2 tree2) | 096e7f3 | b0, the BENCH=0 build of WO-A2 C2 |
+
+fpga/arty's rtl/, xdc files, build.tcl and srclist.txt at 096e7f3 equal 4768764's, so b0 is the tip's bitstream (board evidence: Set 1 cfg0-3 x4).
+c674aea (fA) differs from it in arty_top.v, flash_bridge.v (bridge holds the SoC in reset after 'X'), bench_actor.v (BENCH=1 only),
+arty_io.xdc and build.tcl (T scaling, the same numbers at 52.63 MHz) and the Makefile.
+
 Set 2 (fA): see above. Not done: the zero-delay funcsim of the failing netlist (xsim cannot link on the sandbox, no -lm; the Icarus gate-level run never left reset).
 
 ## WO-A2 C1: software on the board (11-28; bitstream fA, 52.63 MHz, QSPI Pmod on JB; run dirs ~/regr/fpga-arty/a1/c1/)
@@ -217,11 +235,11 @@ After sd_reboot (a reboot in the middle of a CMD17 at BAUD 255) the card is stil
 
 ### Rerun at b2b6993 (after a failed CMD0: CMD12, 600 x 0xFF and a busy wait with CS# low, then the phase-walk pulse; in sd.c and SD_CARD_INIT; 11-30 03:07-03:33; run dir ~/regr/fpga-arty/a1/tft/v4/, `seq4.sh`)
 
-The card was inserted at about 03:00 and nothing touched it until the first run. Then 34 runs back to back, with no clean sdtest between them:
+The card was inserted at about 03:00 and nothing touched it until the first run. Then 36 runs back to back (34 tests and 2 runs of a deliberate control), with no clean sdtest between them:
 
 | test | result |
 |---|---|
-| sw/sdtest as the first init after insertion, sw/sdmulti, sw/sdbench | PASS (sdbench: read x1 88,004,278 clk 78 kB/s, read x8 81, write x1 90, write x8 82, FatFs 715,616,384 clk 77 kB/s, verify same=1) |
+| sw/sdtest as the first init after insertion, sw/sdmulti, sw/sdbench (destructive: writes 128 blocks at half the card) | PASS (sdbench: read x1 88,004,278 clk 78 kB/s, read x8 81, write x1 90, write x8 82, FatFs 715,616,384 clk 77 kB/s, verify same=1) |
 | spi_mixed x3, variants A, B, C, D, F x2 | PASS all |
 | sd_init x2 | PASS (2048 bytes, 4 CRC16s, BAUD 2) |
 | sd_reboot (mid-CMD17 reboot), then sw/sdtest, x3 | PASS 3/3 (it failed at 21cdce5) |
@@ -231,4 +249,4 @@ The card was inserted at about 03:00 and nothing touched it until the first run.
 | accba20 spi_mixed (single CMD0, control), then sw/sdtest, x2 | the control failed once (code 1) as expected; sdtest after it PASS 2/2 |
 | sd_cs, final sdtest | PASS |
 
-All 34 runs passed except the deliberate single-CMD0 control. Not covered: a card left waiting for a CMD25 token; and the one unexplained sd_init code 1 at 21cdce5 did not recur.
+35 of the 36 runs passed; the one FAIL is the deliberate single-CMD0 control (it failed in 1 of its 2 runs, so it is a weak negative control). Not covered: a card left waiting for a CMD25 token; and the one unexplained sd_init code 1 at 21cdce5 did not recur.
