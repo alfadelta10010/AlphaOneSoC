@@ -41,8 +41,9 @@ set_property -dict { PACKAGE_PIN J17   IOSTANDARD LVCMOS33 } [get_ports { jb[4] 
 set_property -dict { PACKAGE_PIN J18   IOSTANDARD LVCMOS33 } [get_ports { jb[5] }];
 set_property -dict { PACKAGE_PIN K15   IOSTANDARD LVCMOS33 } [get_ports { jb[6] }];
 set_property -dict { PACKAGE_PIN J15   IOSTANDARD LVCMOS33 } [get_ports { jb[7] }];
-## uio[4..7] idle high (flash WP#/HOLD#, PSRAM selects) before the SoC drives them
-set_property PULLUP true [get_ports { jb[4] jb[5] jb[6] jb[7] }];
+## uio[0] (flash CS#) and uio[4..7] (flash WP#/HOLD#, PSRAM selects) idle high while nobody drives them (the bridge's
+## take-over and the SoC in reset), also with a Pmod that has no pull-ups of its own
+set_property PULLUP true [get_ports { jb[0] jb[4] jb[5] jb[6] jb[7] }];
 
 ## Pmod JC (physical JC = U12 V12 V10 V11 U14 V14 T13 U13): uo_out
 set_property -dict { PACKAGE_PIN U12   IOSTANDARD LVCMOS33 } [get_ports { jc[0] }];
@@ -58,10 +59,9 @@ set_property -dict { PACKAGE_PIN U13   IOSTANDARD LVCMOS33 } [get_ports { jc[7] 
 set_property -dict { PACKAGE_PIN D10   IOSTANDARD LVCMOS33 } [get_ports { uart_rxd_out }];
 set_property -dict { PACKAGE_PIN A9    IOSTANDARD LVCMOS33 } [get_ports { uart_txd_in }];
 
-## No false paths, no multicycle paths, and no set_input_delay / set_output_delay on JB (the QSPI Pmod):
-## the Pmod cable's delay at 52.63 MHz is not known well enough to justify numbers, so these paths are
-## unconstrained and the README says so. Asynchronous inputs (ck_rst, sw, ja, uart_txd_in) are
-## unconstrained too: the wrapper synchronises rst_n itself.
+## No false paths and no multicycle paths. JB (the QSPI Pmod) has no set_input_delay / set_output_delay: its pad paths
+## are bounded with set_max_delay -datapath_only in arty_io.xdc, which build.tcl reads unless IO_CONSTR=0.
+## Asynchronous inputs (ck_rst, sw, ja, uart_txd_in) are unconstrained: the wrapper synchronises rst_n itself.
 
 ## Configuration
 set_property CFGBVS VCCO [current_design];

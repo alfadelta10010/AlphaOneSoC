@@ -1,4 +1,5 @@
-# Arty A7 build. Run on the sandbox (see README). BOARD 100t (default) | 35t; F_MHZ 52.63 (default) | 50 | 40 | 31.25.
+# Arty A7 build. Run on the sandbox (see README). BOARD 100t (default) | 35t; F_MHZ 52.63 (default) | 50 | 40 | 31.25 | 55.56 | 58.82 | 62.5.
+# arty_io.xdc (JB pad bounds) is part of every build; IO_CONSTR=0 in the environment leaves it out (experiments only).
 #   make manifest        pin src check, build/MANIFEST
 #   make check-xdc      Pmod pin check against Digilent's physical headers
 #   make bit             Vivado: build/arty.bit  (use ~/regr/slot.sh --big make bit)

@@ -11,7 +11,7 @@
 //                          after the last. n = nh*256+nl (1..65535; 0 is ignored).
 //   'W' a d0 d1 d2 d3      BENCH only: write the 32-bit (little endian) bench register a, answer 'w'
 //   'R' a                  BENCH only: answer the 4 bytes (LE) of bench register a
-//   'X'                    answer 'x', release the bus (pins hi-Z, CS pulled up by the Pmod), SoC reset
+//   'X'                    answer 'x', release the bus (pins hi-Z, CS# pulled up: PULLUP on jb[0] and the Pmod's), SoC reset
 //                          is released by arty_top (65536-clock stretch).
 //   anything else          answer '?'.
 // Pins (uio index): 0 CS0 (flash), 1 MOSI (SD0), 2 MISO (SD1, input), 3 SCK, 4 WP# (SD2) = 1, 5 HOLD# (SD3) = 1,
