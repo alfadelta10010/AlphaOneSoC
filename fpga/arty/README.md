@@ -25,6 +25,7 @@ The scripts take every host path from the environment, through `scripts/env.sh` 
 | `ARTY_WORK` | `~/arty-work` | run dirs: `bits/`, `board/`, `fw/`, `golden/`, `pin/`, `set2/`, `c1/`, `c2/`, `tft/`, `tree-<sha>/` |
 | `ARTY_PIN` | `$ARTY_WORK/pin` | the pin tree (`git archive $PIN src tb`) |
 | `ARTY_LOCK` | `$ARTY_WORK/locks/board.lock` | flock held for a whole board session |
+| `ARTY_BOARD` | `arty_a7_100t` | openFPGALoader `-b` (`arty_a7_35t` for a 35T, with a `BOARD=35t` bitstream) |
 | `ARTY_SERIAL` | empty (the only board attached) | FTDI serial, for openFPGALoader `--ftdi-serial` |
 | `ARTY_TTY` | `/dev/ttyUSB1` | the SoC's UART (the Arty's second FTDI channel); also the tools' `-p` default |
 | `ARTY_PY` | `python3 -I` | a Python with pyserial |
