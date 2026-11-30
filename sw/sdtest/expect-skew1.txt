@@ -1,0 +1,18 @@
+# SDHC card 1 bit out of step (+SD_SKEW=1: it counts SCK rises with CS# high and frames commands on that count, as the Arty's 16 GB card seemed to): it misreads CMD0 until sd_init's SCK pulses between tries (none after the first) walk it back in step, after 7 (the 9th try)
++ sd_spi_model: card back in step after
++ sdtest: init rc=0 sdhc=1
++ sdtest: cmd0 tries 9.
++ sdtest: rx baud 1
++ sdtest: read 0 rc=0 b0=eb b510=55 b511=aa
++ sdtest: read 4095 rc=0
++ sdtest: read 123 rc=0
++ sdtest: write 5000 rc=0
++ sdtest: readback 5000 rc=0 match=1
++ sdtest: write 8191 rc=0
++ sdtest: readback 8191 rc=0 match=1
++ sdtest: read 8192 rc=1
++ sdtest: write 8192 rc=1
++ sdtest: rx baud at the end 1
++ sdtest: done
++ 0 errors, 2 expected
+- ERROR

@@ -93,6 +93,7 @@ module tb_soc_periph;
         .dc(pd[2]), .res_n(pd[6]));
     // SD card on CS# uo[5] (GPIO OUT bit 5), SCK uo[3], MOSI uo[1], DO -> gpio_in[1] with a pull-up
     reg     sd_used = 1'b0, sd_fitted = 1'b0, sd_ev = 1'b0, expect_fail = 1'b0;
+    reg     is_mixed = 1'b0;                // tests/soc/spi_mixed.S: +TEST=spi_mixed, or spi_mixed_skew (the same program, +SD_SKEW)
     tri1    sd_do_c;
     reg     do_d = 1'b1;
     sd_spi_model sd (.fitted(sd_fitted), .cs_n(pd[5]), .sck(pd[3]), .di(pd[1]),
@@ -239,13 +240,16 @@ module tb_soc_periph;
     always @(gpio_out[5]) t_g5 = $realtime;
     always @(uo[5])       t_u5 = $realtime;
 
-    // sd_reboot_a / _b: FINISH 0x7777 is the reboot under test (WO-29 8)
-    reg     rb_seen = 1'b0;
+    // sd_reboot_a / _b: FINISH 0x7777 is the reboot under test (WO-29 8). sd_reboot_wa / _wb
+    // (tests/soc/sd_reboot_w.S): a reboot in the middle of a CMD25; the model's errors count as expected
+    // from the reboot until the second boot's EVENT 0x42 (rbw_go), then as errors again, and the reset-pin
+    // checks below hold until then.
+    reg     rb_seen = 1'b0, rbw_go = 1'b0;
     integer rb_cyc = 0, rb_st = 0;
-    reg     is_rb = 1'b0;
+    reg     is_rb = 1'b0, is_rbw = 1'b0;
     task automatic finish(input [3:0] be, input [31:0] w);
         begin
-          if (is_rb && !rb_seen && be === 4'b1111 && w[15:0] == 16'h7777) begin
+          if ((is_rb || is_rbw) && !rb_seen && be === 4'b1111 && w[15:0] == 16'h7777) begin
             rb_seen = 1'b1; rb_cyc = cyc; rb_st = soc.gpio_inst.spi_inst.st; sd_ev = 1'b1;
           end else begin
             done = 1'b1;
@@ -264,9 +268,9 @@ module tb_soc_periph;
         end
     endtask
     // after a reboot under test: the pins stay at the reset value, and no SCK edge reaches a selected card
-    always @(posedge clk) if (rb_seen && cyc > rb_cyc + 8 && !done && (gpio_out !== 8'hB9 || uo !== 8'h39))
+    always @(posedge clk) if (rb_seen && !rbw_go && cyc > rb_cyc + 8 && !done && (gpio_out !== 8'hB9 || uo !== 8'h39))
         fail($sformatf("%s: gpio_out = %h, uo = %h after the reboot, want b9 and 39", test, gpio_out, uo));
-    always @(uo[3]) if (rb_seen && cyc > rb_cyc + 8 && uo[5] === 1'b0)
+    always @(uo[3]) if (rb_seen && !rbw_go && cyc > rb_cyc + 8 && uo[5] === 1'b0)
         fail($sformatf("%s: SCK edge with the SD card selected after the reboot", test));
 
     // The line uart_echo's RP2350 types (tests/soc/uart_echo.S has its copy).
@@ -350,7 +354,10 @@ module tb_soc_periph;
 
     task automatic on_event(input [31:0] e);
         begin
-            if (test == "uart_hello" && e >= 1 && e <= 3) begin
+            if (is_rbw && e == 32'h42) begin
+                if (!rb_seen) fail($sformatf("%s: EVENT 0x42 before the reboot", test));
+                rbw_go = 1'b1; sd_ev = 1'b0;
+            end else if (test == "uart_hello" && e >= 1 && e <= 3) begin
                 ph[e] = uart_wait; ph[e + 3] = uart_waits;
             end else if (test == "uart_echo" && !mb_uart) begin
                 if (e == 1) begin rp.set_flow(1'b1); rp.send_str(`ECHO_LINE); ph[1] = cts_wait; end
@@ -559,7 +566,7 @@ module tb_soc_periph;
                 push_oled(1'b0, 8'hAF);
                 push_oled(1'b0, 8'hE3);
             end
-            if (test == "spi_mixed") begin
+            if (is_mixed) begin
                 // tests/soc/spi_mixed.S: 12 commands, then 64 pixels twice, pixel i = (5 i + 0x21) & 0xFF
                 {init[0], init[1], init[2], init[3], init[4], init[5], init[6], init[7]} =
                     {8'hAE, 8'hA0, 8'h72, 8'hA1, 8'h00, 8'hA2, 8'h00, 8'hA4};
@@ -578,17 +585,30 @@ module tb_soc_periph;
 
     // ── The SD runs' final checks: exact counts, from the model and from the program's report ─
     string  sd_detail = "";
-    integer sd_busy = 3, exp_cmds, exp_baud;
+    integer sd_busy = 3, exp_cmds, exp_baud, exp_rd;
     task automatic sd_checks;
         begin
             if ($value$plusargs("SD_BUSY=%d", sd_busy)) ;
-            if (test == "spi_mixed") begin
+            if (is_mixed) begin
                 exp_cmds = 12 + 2 * (sd_busy - 3);
                 if (sd.n_rd_blk != 1 || sd.n_wr_blk != 0) fail("spi_mixed: want 1 block read, 0 written");
                 if (n_sdv != 2 || sdv[0] != 140 || sdv[1] != 512) fail("spi_mixed: the program's report is not {140 OLED bytes, 512 bytes checked}");
                 if (oled_fin != sdv[0]) fail("spi_mixed: the SSD1331 byte count differs from the program's N_OLED");
                 sd_detail = $sformatf("sd: %0d errors, %0d cmds, %0d blocks read, %0d bytes checked, oled: %0d bytes, %0d errors",
                                       sd.errors, sd.n_cmd, sd.n_rd_blk, sdv[1], oled_fin, oled.errors);
+            end else if (is_rbw) begin
+                // boot 1: init (CMD0, CMD8, sd_busy + 1 CMD55/ACMD41, CMD58) and CMD25; boot 2: init and CMD17,
+                // and _wb a second CMD17. The CMD0 and CMD12 a card in the CMD25 takes for data are not commands.
+                exp_cmds = 2 * (2 * sd_busy + 5) + 1 + ((test == "sd_reboot_wb") ? 2 : 1);
+                exp_rd = (test == "sd_reboot_wb") ? 2 : 1;
+                if (!rbw_go) fail($sformatf("%s: the second boot never started (no EVENT 0x42)", test));
+                if (sd.n_rd_blk != exp_rd || sd.n_wr_blk != 1)
+                    fail($sformatf("%s: sd read %0d blocks, wrote %0d; want %0d and 1", test, sd.n_rd_blk, sd.n_wr_blk, exp_rd));
+                if (n_sdv != 2 || sdv[0] != 512 * exp_rd || sdv[1] != exp_rd)
+                    fail($sformatf("%s: the program reports %0d values: bytes %0d, crc16 %0d; want %0d, %0d",
+                                   test, n_sdv, sdv[0], sdv[1], 512 * exp_rd, exp_rd));
+                sd_detail = $sformatf("sd: %0d errors, %0d cmds, %0d blocks read, %0d written, %0d bytes checked, reboot at cycle %0d",
+                                      sd.errors, sd.n_cmd, sd.n_rd_blk, sd.n_wr_blk, sdv[0], rb_cyc);
             end else begin
                 exp_cmds = 10 + 2 * sd_busy;
                 exp_baud = (test == "sd_b1") ? 1 : 2;
@@ -596,6 +616,8 @@ module tb_soc_periph;
                 if (n_sdv != 3 || sdv[0] != 2048 || sdv[1] != 4 || sdv[2] != exp_baud)
                     fail($sformatf("%s: the program reports %0d values: bytes %0d, crc16 %0d, baud %0d; want 2048, 4, %0d",
                                    test, n_sdv, sdv[0], sdv[1], sdv[2], exp_baud));
+                if (test == "sd_init_left4k0" && sd.n_skewed != 0)    // SD_CARD_INIT pulses not after the first failed try
+                    fail($sformatf("%s: the card misread %0d commands out of step", test, sd.n_skewed));
                 if (sd.sck_min_dt_ns < ((exp_baud == 1) ? 48.0 : 80.0))
                     fail($sformatf("%s: the data-phase SCK period was %0.1f ns", test, sd.sck_min_dt_ns));
                 sd_detail = $sformatf("sd: %0d errors, %0d cmds, %0d blocks read, %0d written, %0d bytes checked, %0d crc16, baud %0d, race %0d",
@@ -613,7 +635,9 @@ module tb_soc_periph;
     initial begin
         if (!$value$plusargs("TEST=%s", test)) test = "";
         is_rb = (test == "sd_reboot_a") || (test == "sd_reboot_b");
-        sd_used = ((test.len() >= 3 && test.substr(0, 2) == "sd_") && test != "sd_cs") || test == "spi_mixed";
+        is_rbw = (test == "sd_reboot_wa") || (test == "sd_reboot_wb");
+        is_mixed = (test == "spi_mixed") || (test == "spi_mixed_skew");
+        sd_used = ((test.len() >= 3 && test.substr(0, 2) == "sd_") && test != "sd_cs") || is_mixed;
         if ($value$plusargs("UART_FLOW=%d", k)) cts_pin = (k != 0);
         if (test == "pinmux") cts_pin = 1'b1;
         if (cts_pin) rp.set_flow(1'b1);
@@ -627,7 +651,7 @@ module tb_soc_periph;
         if ($value$plusargs("RT_OUT=%f", rt_out)) ;
         if ($value$plusargs("RT_IN=%f", rt_in)) ;
         if (!$value$plusargs("MAX_CYCLES=%d", max_cycles)) max_cycles = sd_used ? 150_000_000 : (test == "audio") ? 8_000_000 : 3_000_000;   // audio.S: 11 tones, 3.9 M clocks
-        if (test == "oled_spi" || test == "spi_mixed") oled_fitted = 1'b1;
+        if (test == "oled_spi" || is_mixed) oled_fitted = 1'b1;
         if (test == "keypad")   kp_fitted = 1'b1;
         setup_oled;
         repeat (10) @(posedge clk);

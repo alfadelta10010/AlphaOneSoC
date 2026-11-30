@@ -95,3 +95,9 @@
   Follow-up 21:35: beqcov.patch COVERED 3/3 (min depth 345 confirmed by smtbmc on the committed harness, 2/3 at 360);
   cache.patch nonvac 15/15 OK. Branch head moved to 3543de3 (cache832) mid-triage: items 1/2/4 unchanged, cache timing unmeasured.
   Evidence archived in localFiles/wo-4x4/formal-triage-2026-11-24/evidence/; sandbox ~/dev/ftri deleted.
+
+## 2026-11-27 GLN review (verif/glnight-4x4, tip f4321b5) -- 0 DUT defects; report localFiles/wo-4x4/reviews/adv-verif-2026-11-26/GLN-glnight-review.md
+- GLN-1 night.sh stage rc blind to verdicts (run_gl.sh exits 0 on FAIL/TIMEOUT): 21 non-PASS hidden in night-off; fixed 66b8a3c (verified synthetic).
+- GLN-2 part C 16 FAIL = riscof init_Mscratch spill of unreset mscratch (pc 0x20000144, cycle 355140 ecall RTL); build lacked BOOT_CLEAR_MSCRATCH; 8dcd945 default on.
+- GLN-4 gl-D ddr_sweep 5 TIMEOUT (X on oe/CS/SCK at 131737...) OPEN, EYE_RANDOM hypothesis; accept only with exact RTL cycles + no pin X.
+- GLN-5 mutate_netlist no-op mutant rc 0 (--q '\rst_sync[0]'); evid doesn't fail on 0 changed lines. GLN-7 plic_uart cue 6/7 vacuous (DELAY 3000 < CTI ~3170).

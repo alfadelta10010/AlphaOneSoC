@@ -61,7 +61,7 @@ update after each review with confirmed decisions, findings, and recurring patte
 
 ## Findings log
 
-- Chronological verdict log: [findings_log.md](findings_log.md). Latest: 2026-11-25 ADV-tip slice D (RTL clean; variant docs + stale freq patches MAJOR); 2026-11-24 CSR-slim adversarial (A/B/D sound; river_core DTB grain MAJOR); 2026-11-24 slim pinmux/PWM review (APPROVE w/ SF); 2026-11-24 WO-cache832 planning (S sectored recommended); 2026-11-22 Track B RTL review.
+- Chronological verdict log: [findings_log.md](findings_log.md). Latest: 2026-11-26 adv-verif R4 mem path (RTL clean; alias-mutant verif gap); 2026-11-26 adv-verif R2 decode/execute (clean, SAT-proven; PXS3 probe); 2026-11-25 ADV-tip slice D (RTL clean; variant docs + stale freq patches MAJOR); 2026-11-24 CSR-slim adversarial (A/B/D sound; river_core DTB grain MAJOR); 2026-11-24 slim pinmux/PWM review (APPROVE w/ SF); 2026-11-24 WO-cache832 planning (S sectored recommended); 2026-11-22 Track B RTL review.
 
 ## Notes index
 
@@ -123,3 +123,6 @@ update after each review with confirmed decisions, findings, and recurring patte
 - [2026-11-25 ADV-tip slice D](finding_adv_tip_D_2026-11-25.md) — slim RTL clean at f75a734; A0-core vs tip doc/DT/sw split, freq patches stale, pwm-sifive 6.8 vs master
 - [2026-11-25 ADV-tip slice A core](finding_adv_tip_A_core_2026-11-25.md) — PX-6/7/8+a48b21f+brcmp clean; store-edge stale fetch general; ALTOPS start blind spot
 - [2026-11-25 adv tip slice B cache](finding_adv_tip_cache_2026-11-25.md) — cache832 sound (tags only written at start); B1-B4 verif gaps (BMC-only sector inv, M-A5, no RC/EQY, HM5), doc NITs
+- [2026-11-26 adv-verif R2 decode/execute](finding_adv_verif_R2_decode_2026-11-26.md) — no RTL defect; whole-core SAT recipe (FFs free), PXS3 root cause + probe, muldiv 488k ops
+- [2026-11-26 adv-verif R4 memory path](finding_adv_verif_R4_mempath_2026-11-26.md) — RTL clean; FENCE.I-only/M-A5/B1 settled by run; partial-tag alias mutants survive tb_cache + cache formal
+- [2026-11-26 adv-verif R3 privileged](finding_adv_verif_R3_priv_2026-11-26.md) — CSR/trap/PMP/CLINT/PLIC clean at ddcd979; TOR-after-NAPOT bound unobservable (probe); mcycle_wr_q claim false by run; mcounteren hand-over missing

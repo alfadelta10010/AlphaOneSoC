@@ -1,0 +1,297 @@
+# Arty A7-100T: the tapeout SoC 1-to-1 (WO-A1)
+
+`tt_um_alfadelta10010_alphaone_soc` with the real `fyracore`, every `src/` file byte-identical to PIN (`PIN`, 323c36a),
+at 52.63 MHz (the shipped 19 ns clock). Only `rf_top` is replaced (`rtl/rf_top_fpga.v`, LUTRAM, write-first).
+
+## Layout
+| path | what |
+|---|---|
+| `rtl/arty_top.v` | pins: JA = ui_in, **JB = uio (the QSPI Pmod)**, JC = uo_out, USB-UART, LEDs, reset |
+| `rtl/arty_clk.v` | MMCM 100 MHz x10 / CLK_DIVIDE (19 = 52.63 MHz); under `SIM` the clock passes straight through |
+| `rtl/rf_top_fpga.v` | the RF macro as distributed RAM |
+| `rtl/flash_bridge.v` | UART to SPI-flash bridge on JB while the SoC is held in reset |
+| `arty.xdc`, `build.tcl`, `Makefile` | Vivado non-project flow |
+| `sim/` | `tb_rf.v` (rf unit test), `tb_bridge.v` + `spi_flash_stub.v`, `tb_arty.v` (whole wrapper) |
+| `fw/` | `Makefile` (Set 1: the UP5K twin's firmware, rv32imac_zicsr), `set2.sh` (Set 2: tests/soc with -DMB_UART) |
+| `tools/flash.py`, `tools/mbterm.py` | flash over the bridge; decode MB_UART frames |
+| `scripts/` | `manifest.sh`, `run_sim.sh`, `yosys_check.sh`, `gen_pin_sums.sh` |
+
+## Host settings
+The scripts take every host path from the environment, through `scripts/env.sh` (which first sources `$ARTY_ENV`, default
+`~/.config/alphaone-arty.env`, if it exists). Defaults are neutral:
+
+| variable | default | meaning |
+|---|---|---|
+| `ARTY_WORK` | `~/arty-work` | run dirs: `bits/`, `board/`, `fw/`, `golden/`, `pin/`, `set2/`, `c1/`, `c2/`, `tft/`, `tree-<sha>/` |
+| `ARTY_PIN` | `$ARTY_WORK/pin` | the pin tree (`git archive $PIN src tb`) |
+| `ARTY_LOCK` | `$ARTY_WORK/locks/board.lock` | flock held for a whole board session |
+| `ARTY_BOARD` | `arty_a7_100t` | openFPGALoader `-b` (`arty_a7_35t` for a 35T, with a `BOARD=35t` bitstream) |
+| `ARTY_SERIAL` | empty (the only board attached) | FTDI serial, for openFPGALoader `--ftdi-serial` |
+| `ARTY_TTY` | `/dev/ttyUSB1` | the SoC's UART (the Arty's second FTDI channel); also the tools' `-p` default |
+| `ARTY_PY` | `python3 -I` | a Python with pyserial |
+| `ARTY_OFL` | `openFPGALoader` | |
+| `ARTY_TOOLS` | this tree's `tools/` | flash.py, mbterm.py, bench.py |
+| `VIVADO_SETTINGS` | empty (vivado on PATH) | Vivado's `settings64.sh` |
+| `ARTY_SLOT` | empty (run directly) | a batch gate for heavy jobs, called as `$ARTY_SLOT [--big] cmd` |
+| `OSS_CAD` | empty (tools on PATH) | an oss-cad-suite install, for `run_sim.sh`, `run_vl_rand.sh`, `yosys_check.sh` |
+| `CC` | `riscv64-unknown-elf-gcc` | for `fw/set2.sh`, `scripts/bench/build_fw.sh` |
+
+Below, `$ARTY_WORK` names the build host's run dirs where the results were recorded.
+
+## Build (Vivado)
+    make manifest PINDIR=$ARTY_PIN                         # sha256 of every pin file == git's blob at PIN
+    make bit BOARD=100t F_MHZ=52.63 PINDIR=$ARTY_PIN       # build/arty.bit, timing.rpt, util.rpt, drc.rpt (heavy: through your batch gate)
+Copy `build/arty.bit` back with scp if needed. `BOARD=35t` builds for xc7a35ticsg324-1L (same pins). `F_MHZ` in 52.63 | 50 | 40 | 31.25 | 55.56 | 58.82 | 62.5.
+Every build reads `arty_io.xdc` (the JB pad bounds); `IO_CONSTR=0` in the environment leaves it out, for the unconstrained experiments below only (such builds stall after word 3 on several placements).
+
+## Program, flash, capture
+    make prog BOARD=100t SERIAL=$ARTY_SERIAL               # openFPGALoader, volatile
+    tools/flash.py -p $ARTY_TTY build/fw1.bin              # erase, program, verify, release the SoC
+    tools/flash.py --id -p $ARTY_TTY                       # JEDEC id only: ef 70 18
+The UART of the SoC is the Arty's second FTDI channel (`$ARTY_TTY`): **113,430 baud, 8N1** (firmware DIVISOR 29 at 52,631,579 Hz; -1.5 % off 115200,
+inside the 8N1 tolerance of the FTDI and of `tb/rp2350_uart_model.v`, which the sim runs at exactly this rate).
+
+### Flash bridge
+Entry: send the 6 bytes `A5 5A 41 52 54 59` at 921600 baud; the bridge answers `B`, and holds the SoC in reset
+(`rst_n` = ck_rst & locked & ~own). `T nh nl d0..` = one SPI transaction on CS0 (mode 0, every byte echoed with MISO);
+`X` = answer `x`, release JB, the SoC restarts after 65536 clocks. A running SoC that never sends or reads those bytes is
+unaffected; any other byte or a framing error restarts the matcher; the RESET button always leaves bridge mode.
+The SoC's own program traffic on the UART is at 113,430 baud, so its bytes do not decode at 921600 as the magic.
+The bridge's TX is ANDed into `uart_rxd_out` with the SoC's TX (both idle high).
+
+## Golden / diff
+`scripts/run_sim.sh <cfg> icarus|vl` writes `build/<tool>/cfg<n>/golden.txt`; `golden/cfg<n>.txt` hold the committed
+transcripts; board capture diff: `diff <(tr -d '\r' < capture) golden/cfg1.txt` (ignore INFO lines that print a measured
+value such as the cache loop ticks).
+
+## NOT 1-to-1 with the tapeout
+* `rf_top` is LUTRAM, not the sky130 macro (timing and hold differ), also inside the cache.
+* FPGA pads, IO timing and the Pmod cable at 52.63 MHz; `DDR_CAP`'s passing set will differ from the ASIC.
+  The JB pad paths are bounded with set_max_delay -datapath_only (`arty_io.xdc`), not set_input_delay / set_output_delay: placement guards set from builds that pass on the board, not a proof (the slow-corner sum is over 19 ns, see the file). No false or multicycle paths inside the SoC.
+* The FPGA starts flops at 0 (the random-init sim covers it).
+* The clock comes from the MMCM, not the RP2350.
+* `ena` is tied to 1.
+
+## Set 2: tests/soc programs (`fw/set2.sh`, -DMB_UART, -DUART_DIV_RESET=34)
+Classified from the cues the pins bench (`tb/tb_tt_um.v` soc_setup / cue handler) acts on. 28 programs built:
+
+| class | n | programs |
+|---|---|---|
+| A self-contained: no cue, no model; PASS/FAIL from the frames | 11 | uart_hello, clint_decode, cache_ctl, pwm_timer, syscon_regs, syscon_fail (expected result: FINISH (0x5A<<16)|0x3333 with VALUE2 0x1234), syscon_reboot, syscon_wdt, syscon_wdt_split, ddr_flash (DDR_PT=0), ddr_sweep (informational on the FPGA: the passing caps differ) |
+| B needs host UART bytes only (a script on the sandbox) | 3 | uart_echo, uart_linux, plic_uart |
+| C needs a bench action or a pin model (SSD1331, keypad, gamepad, SD card, strap switch, reset pulse, pin meter/logic analyser) | 14 | oled_spi, keypad, irq_stall (host bytes + OLED), periph_access (OLED + gamepad), gamepad, gpio_irq (drives ui_in), pinmux (CTS/RTS pin), reboot_dirty, pwm_linux, audio (frequency on uo_out), syscon_strap (SW0 flip), syscon_poweroff, syscon_pinreset (rst_n pulse), sd_cs |
+Not built here: sd_init, sd_reboot, spi_mixed, spi_drv (SD card bench), syscon_cfg (SoC-level strap forcing), adv_* (raw syscon-mailbox cues), tt_pins / tt_reboot (no MB frames).
+Divisors: MB_DIV=1 is 3.29 Mbaud at 52.63 MHz, which the FTDI cannot receive, so every program the Makefile gives MB_DIV 1 or 4 is built with MB_DIV_ARTY (29, 113,430 baud); the reset-divisor programs (uart_hello, uart_linux, periph_access, syscon_reboot) keep the chip's 34 (96,747 baud, capture them at -b 96747). Programs with UART-rate-dependent timing are measured by the program itself, not by the bench's clock counts.
+* A 'T' transaction is limited to <= 1024 bytes (flash.py sends <= 260); flash.py opens the port with DTR/RTS low, drains the SoC's traffic until 'B', and resets the flash (FF, 66, 99) before the JEDEC read. build.tcl writes no bitstream if WNS or WHS < 0.
+
+## Test-only wrapper options
+`arty_top` parameters `FORCE_RDLATE` (ORs 1 into ui_in[0], the qspi_rd_late strap) and `FORCE_NOSTREAM` (ORs 1 into ui_in[2], no flash
+streaming) stand in for SW0 / SW1 when nobody can flip the switches: `make bit FORCE_RDLATE=1 FORCE_NOSTREAM=1`. Both default 0. The SoC is untouched.
+`IN_DELAY` (0..3, default 0, test only) puts that many clk register stages between the JB data pins and the SoC's uio_in (the bridge and the run monitor keep seeing the pins): a longer round trip, used to exercise `FORCE_RDLATE`.
+`F_MHZ` and these options change the netlist or the clock, so each variant is its own bitstream.
+
+## Board results (Arty A7-100T, QSPI Pmod on JB, 52.63 MHz unless stated; run dirs $ARTY_WORK/)
+Scripts: `scripts/board/` (s1.sh = Set 1 vs golden, set2run.sh, loop.sh = repeat, vjob2.sh + chain_builds.sh = Vivado variants, vguard.sh = RAM guard).
+Bitstreams are built with arty_io.xdc (`IO_CONSTR=1` then; the default since 11-30) unless noted. DDR_CAP mask: sim 0x3 / cap 1; board 0x6 / cap 2 (real pad and cable delay shifts the window by one step).
+
+| bitstream | firmware | result | DDR_CAP mask |
+|---|---|---|---|
+| fA (WNS +0.94, WHS +0.07) | Set 1 cfg0, cfg1, cfg2, cfg3 | ALL PASS x4, 0 non-INFO diff lines vs golden | 0x6, cap 2 |
+| fA | Set 1 cfg3 x25 re-flash/reset | 25/25 ALL PASS, mask 0x6 25/25 | 0x6 |
+| fA | Set 2 cache_ctl, ddr_sweep, clint_decode, pwm_timer, syscon_regs, syscon_wdt, syscon_wdt_split, syscon_reboot, uart_hello | PASS (9/9) | ddr_sweep picks cap 2 |
+| fA | Set 2 syscon_fail | expected FAIL frame (code 0x5A, value 0x1234) = pass | |
+| fA | ddr_flash DDR_PT=1, 2 | PASS | |
+| fA | ddr_flash DDR_PT=0, 3 | outside the board window (mask 0x6): N/A by design (the program runs its own code from flash at that cap) | |
+
+### Boot failure of unconstrained builds (investigated 11-28)
+Builds without arty_io.xdc stalled after the third instruction word on several placements (counters sck_rises=96, CS0 low, SCK low). The pin
+record is correct (words 17 01 01 60 / 13 01 01 00 / 97 02 00 60), the SoC's capture path is not: worst pad to capture flop data path 7.5 ns
+(failing placement) vs 5.9 ns (booting placement), against a 19 ns SDR round trip of SCK OBUFT 3.6 + tCLQV 6 + cable 2 + pad to flop. The
+min pad to flop path is 2.1 ns, so the next nibble arrives at T + about 7 ns, before the late sample at 2T: `FORCE_RDLATE=1` cannot rescue it (the bounded
+rd_late=1 build does not boot either). With the pad paths bounded (`arty_io.xdc`, set_max_delay -datapath_only 6.5 ns in, 15 ns out)
+every placement tried boots. IOB packing is impossible (pad nets drive several flops and logic).
+
+### Strap variants, frequency and round-trip tests (all IO_CONSTR=1 builds, 11-28)
+| bitstream (tree) | options | Set 1 cfg0-3 | DDR_CAP mask (sim 0x3, cap 1) |
+|---|---|---|---|
+| fA (c6fe075) | none, 52.63 MHz | ALL PASS x4, 0 non-INFO diff; cfg3 x25: 25/25 | 0x6, cap 2 |
+| fNS | FORCE_NOSTREAM=1 | ALL PASS x4, 0 non-INFO diff; banner straps 00000000 -> 00000002 | 0x6, cap 2 |
+| fRL, fBOTH | FORCE_RDLATE=1 (alone, with NOSTREAM) | no boot (stall after word 3, sck_rises 96 / 136): rd_late's late sample (3 clocks) needs a round trip > 1 clock; here it is about 7-18 ns | n/a |
+| f50 | 50 MHz (fw div 27, 115,740 baud) | ALL PASS x4, 0 non-INFO diff | 0x6, cap 2 |
+| f40 | 40 MHz (fw div 22, 113,636 baud) | ALL PASS x4, 0 non-INFO diff | 0x2, cap 1 |
+| f31 | 31.25 MHz (fw div 17, 114,890 baud) | ALL PASS x4, 0 non-INFO diff | 0x3, cap 1 (= sim) |
+| e1_rl0 | IN_DELAY=1 | cfg1, cfg3 ALL PASS | 0xc, cap 3 |
+| e1_rl1 | IN_DELAY=1, FORCE_RDLATE=1 | cfg1, cfg3 ALL PASS (straps 00000001) | 0xc, cap 3 |
+| e2_rl0 | IN_DELAY=2 | **no boot** (sck_rises 88) | n/a |
+| e2_rl1 | IN_DELAY=2, FORCE_RDLATE=1 | **ALL PASS x4**, 0 non-INFO diff | 0x30, cap 5 |
+FORCE_RDLATE=1 at 31.25 MHz was not built: the late sample needs rt_min > 1 clock (32 ns there), and rt_min is about 7 ns.
+The IN_DELAY pair proves the rd_late RTL path on hardware: at the same added round trip (two clk stages) rd_late=0 fails and rd_late=1 passes.
+
+### Bitstream md5 (first 12 hex; $ARTY_WORK/bits/<name>.bit; WNS/WHS at the build's clock)
+| name | tree | options | md5 | WNS / WHS ns |
+|---|---|---|---|---|
+| baseline_961b09c | 961b09c, no IO xdc | monitor build, boots | 684ac881fa3f | WNS 4.263 / WHS 0.063 |
+| fail_rl1b | 45b6471, no IO xdc | RD_LATE=1, does not boot | 7083a458c828 | 4.441 / 0.063 |
+| good_base2 | 45b6471, no IO xdc | none (boots) | dfb15636cbfd | 4.263 / 0.063 |
+| pIO3 | 45b6471 + arty_io.xdc | none | 48d671e67432 | 0.994 / 0.054 |
+| pIO3_exp | same, Explore | none | 987cbb9a62d3 | 1.026 / 0.080 |
+| pIO3_rl1 | same | FORCE_RDLATE=1 (no boot) | 48903abac686 | 1.367 / 0.037 |
+| fA, fB, fC | c6fe075 + arty_io.xdc | none (Default / Explore / SpreadLogic_high place directives: same result) | 5559d5429f01, c6218bbbb6af, 6cd962c6dbdb | 0.937 / 0.069 |
+| fRL | c6fe075 | FORCE_RDLATE=1 | f6fdc1e15468 | 0.927 / 0.029 |
+| fNS | c6fe075 | FORCE_NOSTREAM=1 | f92d97ea7169 | 1.169 / 0.060 |
+| fBOTH | c6fe075 | both | b50a4267a662 | 0.744 / 0.055 |
+| f50 / f40 / f31 | c6fe075 | F_MHZ 50 / 40 / 31.25 | 34f4e9d2698f / bbe94c10c3ee / 9818e6dce986 | 1.007 / 0.022; 1.036 / 0.043; 0.350 / 0.036 |
+| e1_rl0 / e1_rl1 | e2291a7 | IN_DELAY=1, RDLATE 0 / 1 | ce36456e42e0 / d3b99520f679 | 1.502 / 0.032; 0.891 / 0.036 |
+| e2_rl0 / e2_rl1 | e2291a7 | IN_DELAY=2, RDLATE 0 / 1 | ca1fb4d52b69 / 665d74d775b1 | 0.842 / 0.072; 1.187 / 0.024 |
+Tree SHAs above are the retired clone's (pre-rebase); its trees survive as copies `$ARTY_WORK/tree-<sha>`. Their fpga/arty
+matches these branch commits byte for byte (git blob hashes, 2026-11-30; Vivado scratch files left in the copies ignored); src/ is the pin
+(e48041b) in every build:
+
+| clone SHA | branch commit | used for |
+|---|---|---|
+| c6fe075 | c674aea | fA, fB, fC, fRL, fNS, fBOTH, f50/f40/f31: Set 1, Set 2, WO-A2 C1 (Linux, benchmarks, memsoak) and every TFT/SD row |
+| e2291a7 | 0d7988e | e1_*, e2_* (IN_DELAY) |
+| 45b6471 | 2c0bf71 | good_base2, fail_rl1b, pIO3* |
+| 961b09c | 3d1e569 | baseline_961b09c |
+| a3b4300, 27533f5, 859e581 | a03a970, 9a45d98, 71eaa12 | `scripts/board/try.sh` and debug runs |
+| (C2 tree2) | 096e7f3 | b0, the BENCH=0 build of WO-A2 C2 |
+
+fpga/arty's rtl/, xdc files, build.tcl and srclist.txt at 096e7f3 equal 4768764's, so b0 is the tip's bitstream (board evidence: Set 1 cfg0-3 x4).
+c674aea (fA) differs from it in arty_top.v, flash_bridge.v (bridge holds the SoC in reset after 'X'), bench_actor.v (BENCH=1 only),
+arty_io.xdc and build.tcl (T scaling, the same numbers at 52.63 MHz) and the Makefile.
+
+**t1 (12b1c10: arty_io.xdc by default, sck_reg -> jb[3] bound 9.0 ns, PULLUP on jb[0]; the tip's bitstream inputs since):** md5 be8cb5e3d29f,
+WNS 0.945 / WHS 0.041 ns, sck_reg -> jb[3] 7.165 ns. Board 11-30 09:34-09:41 (`$ARTY_WORK/tft/v5/`): Set 1 cfg0-3 ALL PASS x2, 0 non-INFO diff,
+0x6 / cap 2; with the b2b6993 SD images: sw/sdtest, sw/sdmulti, spi_mixed, sd_init, sd_reboot then sw/sdtest, sd_reboot then sd_init,
+sd_cs: all PASS. Run again from a `git archive 226ed18` tree through `scripts/env.sh` (tftrun.sh sd_init, s1.sh cfg1): PASS.
+
+Set 2 (fA): see above. Not done: the zero-delay funcsim of the failing netlist (xsim cannot link on the sandbox, no -lm; the Icarus gate-level run never left reset).
+
+## WO-A2 C1: software on the board (11-28; bitstream fA, 52.63 MHz, QSPI Pmod on JB; run dirs $ARTY_WORK/c1/)
+Images were built from sw/ of 7b2c239 (before da771b5, which only touches sd.c/sdtest/tb; nothing here uses it). Sim reference = `<shipped 4x4 tree>/build/sw/bench-pins/sim` (the shipped RTL through the TT pins, cap 1), Linux reference = `<4x4 Linux pins run>/console.log`.
+
+**1. flash.py large images** (`tools/flash.py`): 64 KB block erase (D8h) over the image range only, WREN+PP of 256 B in one USB write, status poll with several bytes per frame, readback in 1024-byte frames with CRC32 (chunkwise only to locate a failure), FTDI low-latency mode. The bridge has no CRC command, so the readback crosses the UART (85 KB/s). Linux image 2,358,800 B: erase 36 x 64 KB 8.7 s, program 46.1 s (23.3 s/MB), verify 27.8 s, total 82.5 s = 35.0 s/MB (about 28.6 KB/s overall). 84 KB image: 3.1 s. `lxrun.py`, `benchrun.py` import its `program()`.
+
+**2. Linux** (image `<4x4 Linux pack>/flash.bin` = loader CACHE_CTL_VAL=5 + the shipped 4x4 DT/kernel/rootfs, md5 c2fa9adc61b6b4ddaeda0c60101e42e1; GL Linux PASS used the same pack). `scripts/board/lxrun.py` flashes, releases and types in the same port open (reopening the port pulses DTR = reset).
+* Boot: shell prompt 26.1 s after release (includes the bridge's 65536-clock restart); "Run /init" at kernel time 13.452224 s, identical to the sim.
+* Script of the sim (`echo typed-ok`, `cat /proc/interrupts`, `poweroff`): the whole console output equals the Verilator transcript line for line, including every kernel timestamp (deterministic), except (a) the clint-timer count in /proc/interrupts (736 vs 545: the host types slower than the bench), (b) the "Power down" timestamp (30.586638 vs 22.786639 s, typing time) and (c) one leading empty line. ttyS0 121 and watchdog 0 equal.
+* Soak (`c1-soakprep.txt` builds /tmp/s.sh; loop of 16 KB urandom cp + xxd -p compare, 256 KB zero file size check, `ls -R /bin /etc /lib /usr /sys/bus | wc -l` constant, dmesg grep for oops/panic/BUG/Unable to alloc, MemFree): **soak4: 5801 s (97 min, not the full 2 h: the loop was started with a 100 min budget), 80 rounds, err 0 in every round, MemFree 11,116 -> 11,048 kB, console alive, LXRUN DONE.** Cache on (CACHE_CTL 5) only; the cache-off image (`lx0/flash.bin`, default loader, md5 9d5cc043b6b37d5c26de4a3ea6bca69a) was built but not run.
+* Aborted/failed runs, none a hardware finding: **soak1** (first loop version: 2 MB /tmp/z and 52 KB xxd strings per round) stopped being useful in round 4: `binfmt_flat: Unable to allocate RAM for process text/data, errno -12` / `nommu: Allocation of length 282624 ... failed`, MemFree 9.3 MB but no free block >= 512 KB (buddy list shows 22 x 256 kB, 0 x 512 kB): NOMMU page fragmentation from ramfs files, a script defect (log `soak1-aborted-fragmentation.txt`). **soak2** printed nothing after release (BOOT TIMEOUT 120 s), **soak3** showed the Set 1 banner `F_CLK=55555556 div=30 cfg=3`: C2's headroom firmware had overwritten the flash between my sessions (I had used --no-flash); the 55.56 MHz fw at 52.63 MHz and 113,430 baud is unreadable. Not a lock overlap (the lock was held by each), a flash content race: lesson, every session reflashes its own image. soak4 reflashed.
+
+**3. Benchmarks vs Verilator** (`scripts/board/benchrun.py`, `cmpbench.py`, `c1-bench1.sh`; images from `make -C sw coremark dhrystone freertos fr-overflow fr-malloc fr-assert fr-exc fr-irq embench`, CM_ITER=1, GSF=1, no DDR flag so SDR): **27/27 console outputs IDENTICAL to the sim** (UART text from the loader banner to the last line, which includes the programs' own cycle counts): coremark (Clocks 13,504,355, crcs e714/1fd7/8e3a), dhrystone, freertos + 5 fault variants, 19 Embench (e.g. aha-mont64 196,157,285 clocks, nettle-aes 185,402,476, nettle-sha256 198,766,502, xgboost 178,986,578, all correct=1). No DDR cap difference arises because none of these images is DDR-flagged. First pass with --idle 3 cut 4 Embench runs (>3.7 s) before their result line; rerun with --idle 15: identical. Sim total cycle counts (SW-RESULT) in `simref/summary.txt` (coremark 19,385,392; embench-crc32 157,566,147 ...), not measurable on the board.
+
+**4. memsoak** (`fw/memsoak.c`, `memsoak.mk`, `padflash.py`; flash image padded to 1 MB, host CRC32 0xa023aad9): per pass march C- (word), xorshift^address (write, ascending read, descending neighbour check), byte lanes, halfword lanes over [0x80002000, 0x80FFE000), CRC32 of 1 MB of flash through XIP; mode = pass & 3 toggles instruction cache (CACHE_CTL) and flash streaming (QSPI_CFG bit 0). Excluded: the program (8 KB) and 8 KB of stack. Data accesses are never cached (the cache is an instruction cache). Logic checked in the sim (small window, crc matches). 30 min run (first build, where mode 0 = cache off): 4 passes, all err 0, crc a023aad9 each time: cache off/stream as booted 506 s, cache on 118 s, cache off/stream off 506 s, cache on/stream off 118 s (run `ms1`, 1561 s). Not covered: no error injection test of the checker (sim has no fault model), the program's own 8 KB, DDR mode. The final firmware (cache on first, full range every pass) is run as `ms2`; overnight: `c1-ms1.sh`-style slices of <= 30 min under the lock.
+
+**Overnight 11-28/29** (`c1/night.sh`, bitstream fA; log `c1/night.log`): Linux with the cache off (`lx0/flash.bin`), soak 3600 s, 27 rounds, err 0, no oops/panic/alloc failure in dmesg, console alive (LXRUN DONE, EXIT 0). memsoak (final firmware, full range every pass): 22 runs of 1560 s (`ms2`, `ms10`..`ms30`, 20:22 to 07:11), **110 passes, err 0 in every pass**, flash crc a023aad9 every pass.
+
+## TFT + SD card (11-29; bitstream fA; 1.8" ST7735S 128x160 module with an SD socket, jumper wires, VCC 3V3 with the module's regulator bypassed; run dirs $ARTY_WORK/tft/)
+
+Pins as the OLED + SD setup: TFT CS# uo_out[0], MOSI uo_out[1] (TFT SDA + SD MOSI), A0 uo_out[2], SCK uo_out[3] (both), SD CS# uo_out[5], TFT RESET uo_out[6], SD MISO ui_in[1]. The OLED is unplugged (same pins).
+
+| test | result |
+|---|---|
+| `fw/tft_bars.S` | bars correct, order correct, inverse toggle (user, visual). The panel runs the 128x160 frame-memory mode: a 132-wide window slanted the bars (fixed in 354341a) |
+| sw/sdtest (16 GB SDHC, 31,116,288 blocks) | PASS x2 (+2 timed runs): writes at 5000, 8191, 4194309, 8388613 and the last block read back match=1; "rx baud 1" at init and at the end |
+| sw/sdmulti | PASS (lines as expect-big32g / expect-sdhc) |
+| sw/fatfs (card written with `sw/tools/mkdisk.sh ... mbr`, FAT16 in partition 1) | PASS: mounted FAT16, all files read, OUT.BIN 3000 B written + read back, edge cases ok |
+| sd_cs (b52b, bench.py) | PASS |
+| sd_reboot | FAIL code 4 on a real card: tests/soc/spi_drv.S SD_CARD_INIT sends CMD8 right after CMD0's R1 with no 0xFF gap; the card returns FF FF FF FF as R7 (the bench model accepts it). Test-code issue, reported to the driver owner |
+| sd_init, spi_mixed | not run: they compare read data against the SD model's formula image (model-only) |
+
+**First init after power-up / insertion fails, 3/3:** sdtest "init rc=1" (CMD0 R1 != 0x01) and fatfs "f_mount = 3"; the next run passes every time. `fw/sd_diag.S` after a failure: idle MISO high, CMD0 answered "bf 01 ff ..". sw/common/sd.c tries CMD0 once; reported (CMD0 retry suggested). Software only.
+
+Old vs new driver (096e7f3 vs da771b5 sd.c) on this card: sdtest and sdmulti host-timed totals equal within 1 %; host timestamps are too coarse (FTDI/capture bursts) and the card's access and busy times dominate these short tests, so the driver's BAUD 1 data path is not visible here; a cycle-counted throughput test is needed.
+
+### Rerun at accba20 (SD fixes: CMD0 up to 10 tries, spi_drv N_RC 0xFF before each command, sdbench; 11-29 evening; run dir $ARTY_WORK/tft/v2/)
+
+Images built on the sandbox from `git archive accba20` (`make sdtest sdmulti fatfs sdbench`; tests/soc via `fw/set2.sh`). "old" = the same tree with sw/common/sd.c from 096e7f3 (pre speed-up driver; sdbench prints rx baud -1 there). Card image for these runs: `mkdisk.sh ... mbr` plus the SD model's formula image written to blocks 2, 3 and 5 (in the gap before partition 1), so sd_init's data checks apply to the real card.
+
+| test | result |
+|---|---|
+| sw/sdtest, sw/sdmulti | PASS (all lines, rx baud 1 at init and at the end) |
+| first init right after inserting the card (3 insertions: fatfs, sdtest, sdbench) | **init rc=0 3/3** (it was 0/3 before the CMD0 retry) |
+| sw/fatfs | PASS (mounted FAT16, all files, OUT.BIN 3000 B, edge cases) |
+| sd_reboot | PASS (code 4 before the N_RC fix) |
+| sd_init (formula blocks on the card) | PASS 4/4 from a clean card: 2048 bytes and 4 CRC16s checked, data phase at BAUD 2 |
+| sd_cs | PASS |
+| spi_mixed | **FAIL 7 of 8** (code 2, CMD0 R1 0x7F / 0x2F / 0x00, or code 1 no response); see below |
+
+sdbench, cycle-counted (52.63 MHz, 2 runs each driver, plus one new run as the first init after an insertion; spread < 0.1 % on reads, < 6 % on writes):
+
+| | old sd.c (096e7f3) | new sd.c (accba20) | speed-up |
+|---|---|---|---|
+| read x1, 256 blocks | 149,017,877 clk (46 kB/s) | 88,005,760 clk (78 kB/s) | 1.69x |
+| read x8, 32 x 8 blocks | 145,548,168 (47 kB/s) | 84,335,756 (81 kB/s) | 1.73x |
+| write x1, 64 blocks | 34,959,952 (49 kB/s) | 19,027,668 (90 kB/s) | 1.84x |
+| write x8, 8 x 8 blocks | 37,991,244 (45 kB/s) | 22,011,656 (78 kB/s) | 1.73x |
+| FatFs, DATA.BIN 64 x 16 KB = 1 MB | 1,203,925,744 (45 kB/s) | 715,563,604 (77 kB/s) | 1.68x |
+
+Verify of the 128 written blocks (15558144..15558271, half the card) same=1 and FatFs data same=1 in every run.
+
+**spi_mixed / single-CMD0 inits on this card.** tests/soc's SD_CARD_INIT sends CMD0 once. With both CS# high before it, this card gets out of bit step: its R1 read back is a valid R1 shifted by k bits (0x7F, 0x2F, 0x3F; no response = k 7), and every later single-CMD0 init fails until enough extra SCK edges come. Three times even sd.c's 10 CMD0 tries (80 clocks each, so k unchanged) failed right after such a test; the run after it passed. Variants on sandbox copies of the test, each after a clean sdtest:
+
+| variant | before SD_CARD_INIT | result |
+|---|---|---|
+| sd_init as is | EN, then OUTW (no SCK pulse) | PASS 3/3 |
+| B: spi_mixed without the OLED bytes | OUTW 0x63 with EN=0 (one GPIO SCK pulse with CS# high), DELAY | FAIL (0x7F) |
+| C: spi_mixed, EN before the first OUTW | no pulse; 76 OLED bytes at BAUD 5 with SD CS# high | FAIL (0x2F) |
+| D: sd_init + "DELAY; OUTW 0x63 (EN=0); DELAY" | one GPIO SCK pulse | FAIL (0x7F) |
+| F: spi_mixed with TFT RESET held low | pulse + OLED bytes | FAIL 1, PASS 1 |
+| H / H0: sd_init + CONTROL 3, EN, OUTW 0x63 / 0x23, DELAY | no pulse; TFT RESET released early / held | PASS 2/2 each |
+| G: sw/sdtest with TFT RESET high 200 ms before sd_init | sd.c as is | PASS 2/2 |
+
+The sim (tb_soc_periph with a probe on the SD pins) shows no runt or stray SCK edge in any of these: SCK and MOSI come from flops, and a CONTROL or EN write sets SCK to CPOL. So the cause is the card's response to CS#-high clocks, possibly with ringing on the jumper wires, and not the SoC. Fix in progress (driver owner): after each failed CMD0, one GPIO SCK pulse with every CS# high, so 10 tries walk through all 8 bit phases. It goes in sd.c and in spi_drv's SD_CARD_INIT. Board rerun pending.
+
+### Rerun at 21cdce5 (CMD0 phase walk: one GPIO SCK pulse with every CS# high between up to 10 CMD0 tries, in sd.c and SD_CARD_INIT; 11-30 00:13-00:32; run dir $ARTY_WORK/tft/v3/, `seq3.sh`)
+
+The card was inserted fresh, then 25 runs back to back, with no clean sdtest between them:
+
+| test | result |
+|---|---|
+| sw/sdtest as the first init after insertion, sw/sdmulti, sw/sdbench | PASS (sdbench numbers as at accba20: read 78/81 kB/s, write 90/82, FatFs 77) |
+| spi_mixed | **PASS 3/3** (1 in 8 at accba20) |
+| variants A, B, C, D, F x2 (rebuilt on 21cdce5's tests/soc) | PASS all |
+| sd_reboot | PASS 2/2 |
+| sd_cs | PASS |
+| sw/sdtest after the accba20 spi_mixed (single CMD0; 2 of 3 left the card out of step, R1 0x7F) | PASS 3/3 |
+| sd_init, right after varD passed | FAIL code 1 (no R1 in 10 tries); cause unknown |
+| spi_mixed after sd_reboot | FAIL code 2, R1 0x08 |
+| sw/sdtest after sd_reboot | FAIL init rc=1 |
+
+After sd_reboot (a reboot in the middle of a CMD17 at BAUD 255) the card is still streaming the block. 0x08 is byte 1 of block 5's formula. The 10 CMD0 tries clock out fewer bytes than the 512 + CRC left, so the next init fails (2/2). This also applies to Linux after a watchdog or soft reset during a read. Asked of the driver owner: CMD12, then about 600 bytes of 0xFF with CS# low and a busy wait, before each phase-walk pulse. Board rerun pending.
+
+### Rerun at b2b6993 (after a failed CMD0: CMD12, 600 x 0xFF and a busy wait with CS# low, then the phase-walk pulse; in sd.c and SD_CARD_INIT; 11-30 03:07-03:33; run dir $ARTY_WORK/tft/v4/, `seq4.sh`)
+
+The card was inserted at about 03:00 and nothing touched it until the first run. Then 36 runs back to back (34 tests and 2 runs of a deliberate control), with no clean sdtest between them:
+
+| test | result |
+|---|---|
+| sw/sdtest as the first init after insertion, sw/sdmulti, sw/sdbench (destructive: writes 128 blocks at half the card) | PASS (sdbench: read x1 88,004,278 clk 78 kB/s, read x8 81, write x1 90, write x8 82, FatFs 715,616,384 clk 77 kB/s, verify same=1) |
+| spi_mixed x3, variants A, B, C, D, F x2 | PASS all |
+| sd_init x2 | PASS (2048 bytes, 4 CRC16s, BAUD 2) |
+| sd_reboot (mid-CMD17 reboot), then sw/sdtest, x3 | PASS 3/3 (it failed at 21cdce5) |
+| sd_reboot, then spi_mixed, x3 | PASS 3/3 (failed at 21cdce5, R1 0x08) |
+| sd_reboot, then sd_init, x2 | PASS 2/2 |
+| sd_reboot as such | PASS 8/8 |
+| accba20 spi_mixed (single CMD0, control), then sw/sdtest, x2 | the control failed once (code 1) as expected; sdtest after it PASS 2/2 |
+| sd_cs, final sdtest | PASS |
+
+35 of the 36 runs passed; the one FAIL is the deliberate single-CMD0 control (it failed in 1 of its 2 runs, so it is a weak negative control). Not covered: a card left waiting for a CMD25 token; and the one unexplained sd_init code 1 at 21cdce5 did not recur.
+
+### Rerun at 3d9e11b (a CMD0 try counts only with a valid CMD8 answer; the drain ends a cut CMD25 with 0xFD; 17 tries, no pulse after the first failed one; sd_reboot_wa/_wb; 11-30 15:26-15:46; bitstream t1; run dirs $ARTY_WORK/tft/v6/ `seq6.sh`, $ARTY_WORK/tft/v6d/ `seq6d.sh`)
+
+Images from `git archive 3d9e11b` (`$ARTY_WORK/tft/r5/`); ab76e26 changes comments only. The card had stayed inserted since the v5 runs. Each run reloads t1 first; one board session (lock held) per sequence.
+
+| test | result |
+|---|---|
+| sw/sdtest, sw/sdmulti, sw/sdbench x2 | PASS, "cmd0 tries 1" each; sdbench read x1 78 kB/s, read x8 81, write x1 90-91, write x8 82, verify 15558144..15558271 same=1, FatFs 1 MB same=1 |
+| sw/fatfs | FAIL `f_mkdir("NEW") = 8` (FR_EXIST): the 11-29 PASS left NEW on the card; fatfs_test needs a freshly written image. Not a driver result |
+| spi_mixed, sd_init, sd_cs | PASS |
+| sd_reboot_wa (reboot 100 bytes into a CMD25 block) x2, then sw/sdtest / sd_init | PASS 2/2; sdtest after it PASS (tries 2), sd_init PASS |
+| **sd_reboot_wb** (reboot in the token wait after a whole CMD25 block) | **FAIL 3/3**, code 02 (a CMD0 R1 other than 0x01 on all 17 tries), R1 0x3F; boot 2's SD_CARD_INIT (a VALUE marker at boot 2's start shows it). sw/sdtest after each: PASS (tries 2); sd_init after it PASS |
+| sd_reboot (mid-CMD17) x2, then sw/sdtest / sd_init | PASS; sdtest tries 1 |
+| sdbench stopped by a bitstream reload after its "write x1" line (x3) or "read x8" line (x1), then sw/sdtest | sdtest PASS, tries 1 every time: the reload came after the write window, so these do not test a cut write |
+
+Diagnosis (v6d; variants of sd_reboot_w.S in `$ARTY_WORK/tft/r5d/`, not in git): with boot 2 passing at once (card left in the CMD25 token wait, `wbx`, or 100 bytes into a block, `wax`) and a bitstream reload before the next program, sw/sdtest passed with tries 1 (3/3), so on this card the reload already ends the CMD25 before sd.c runs. sd_init (SD_CARD_INIT) after `wbx` PASS 1/1, after `wax` **FAIL** 02 / 0x3F 1/1.
+
+**Known gap (driver owner's decision, documented in tests/soc/spi_drv.S and sd_reboot_w.S at ab76e26):** SD_CARD_INIT (the tests/soc driver, 400 kHz) does not recover this card from a CMD25 a soft reset left waiting for a token, and once not after a reload that followed a cut inside a block (0x3F = an R1 ending in 00 read 6 bits off, every try); cause not found. sw/common/sd.c (same bytes, 100 kHz) recovered from every state the board gave it (tries 1 or 2, 0 failures), but its 0xFD path is proven against tb/sd_spi_model.v only, since no run left a CMD25 open when it started. A CMD24 left waiting for its token is not recovered by either driver. In simulation (test-soc-spi) sd_reboot_wa and _wb pass. Possible follow-up: per-try trace build, a 100 kHz SD_CARD_INIT, 0xFD followed by 16 x 0xFF, a C test that cuts a CMD25 and calls sd_init without a reload.

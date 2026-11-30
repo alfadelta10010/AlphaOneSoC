@@ -1,0 +1,14 @@
+# fat12 image on an SDHC card of 8192 blocks: every transfer right, the 128 written blocks (7168 to 7295) read back, FatFs reads DATA.BIN 64 times
++ sdbench: init rc=0 sdhc=1 blocks=8192
++ sdbench: rx baud 1
++ sdbench: read x1 n=256 rc=0
++ sdbench: read x8 n=32 rc=0
++ sdbench: write x1 n=64 rc=0
++ sdbench: write x8 n=8 rc=0
++ sdbench: verify 7168..7295 rc=0 same=1
++ sdbench: fatfs read n=64 rc=0
++ sdbench: fatfs 1048576 bytes same=1
++ sdbench: rx baud at the end 1
++ sdbench: done
++ 0 errors, 0 expected
+- ERROR

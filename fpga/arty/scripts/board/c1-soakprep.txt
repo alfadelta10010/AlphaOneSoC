@@ -1,0 +1,9 @@
+echo 'n=0; e=0; x0=' > /tmp/s.sh
+echo 'while true; do n=$((n+1))' >> /tmp/s.sh
+echo 'dd if=/dev/urandom of=/tmp/a bs=1k count=16 2>/dev/null; cp /tmp/a /tmp/b; xxd -p /tmp/a > /tmp/a.p; xxd -p /tmp/b > /tmp/b.p' >> /tmp/s.sh
+echo 't=$(grep -v -x -F -f /tmp/a.p /tmp/b.p | wc -l); u=$(wc -c < /tmp/b); test "$t" = 0 -a "$u" = 16384 || { e=$((e+1)); echo MISMATCH-RND $n $t $u; }' >> /tmp/s.sh
+echo 'dd if=/dev/zero of=/tmp/z bs=4k count=64 2>/dev/null; test $(wc -c < /tmp/z) -eq 262144 || { e=$((e+1)); echo BAD-ZSIZE $n; }' >> /tmp/s.sh
+echo 'rm -f /tmp/a /tmp/b /tmp/a.p /tmp/b.p /tmp/z' >> /tmp/s.sh
+echo 'x=$(ls -R /bin /etc /lib /usr /sys/bus | wc -l); test -z "$x0" && x0=$x; test "$x" = "$x0" || { e=$((e+1)); echo LS-CHANGED $n $x $x0; }' >> /tmp/s.sh
+echo 'cat /proc/interrupts > /dev/null; b=$(dmesg | grep -ciE "oops|panic|BUG:|Unable to handle|Call Trace|Unable to alloc"); test "$b" = 0 || { e=$((e+1)); echo DMESG-BAD $b; }' >> /tmp/s.sh
+echo 'echo "SOAK $n err $e ls $x $(grep MemFree /proc/meminfo) up $(cat /proc/uptime)"; done' >> /tmp/s.sh

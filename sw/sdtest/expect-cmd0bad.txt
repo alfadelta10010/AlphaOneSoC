@@ -1,0 +1,17 @@
+# SDHC card whose first 16 CMD0s fail (+SD_CMD0BAD=16: a glitch byte 0x3F, then no answer, alternating), as a card just powered or inserted can: the 17th and last try of sd_init gets R1 0x01 and every request is right
++ sdtest: init rc=0 sdhc=1
++ sdtest: cmd0 tries 17.
++ sdtest: rx baud 1
++ sdtest: read 0 rc=0 b0=eb b510=55 b511=aa
++ sdtest: read 4095 rc=0
++ sdtest: read 123 rc=0
++ sdtest: write 5000 rc=0
++ sdtest: readback 5000 rc=0 match=1
++ sdtest: write 8191 rc=0
++ sdtest: readback 8191 rc=0 match=1
++ sdtest: read 8192 rc=1
++ sdtest: write 8192 rc=1
++ sdtest: rx baud at the end 1
++ sdtest: done
++ 0 errors, 2 expected
+- ERROR

@@ -446,3 +446,31 @@
   used all 3 iterations (90->131 diodes, 8->9, 3->3), each followed by a re-route; loop exits at i>3 WITHOUT a final check -> last re-route's
   leftovers survive. hd-r 36->1->0, Fcauto4 91->5->0 converged within 3. NOT caused by step 44 per se. Fix: DRT_ANTENNA_REPAIR_ITERS 5
   (loop exits on 0 -> runs that converge in <=3 are bit-identical; changes only step 46 after its 3rd re-route). Apply to all queued + port config.
+
+## 2026-11-26: DRV + antenna sign-off assessment of the SHIP Fp190n2j (read-only); report localFiles/wo-4x4/reviews/DRV-ANTENNA-ASSESSMENT-2026-11-26.md
+- Verdict SAFE for DRV/antenna; recommend WAIVE A (macro pins vs placeholder 0.1), B (42 std slew pins on 7 nets), C (6 cap), D (clk port 0.757). No re-harden.
+- MEASURED (my container `sta`, final nl/sdc/SPEF; counts == flow at all 9 corners): 0 table extrapolation anywhere (17,142 lib-cell drivers x 9 corners:
+  0 load > index_2 max, 0 load > lib max_cap). hd ss tables index slew to 5.0 ns (tt/ff 1.5); ss index_2 ~3.4x lib max_cap, tt/ff index_2 == max_cap.
+  buf_8/buf_12 max_cap 5.0 pF all corners. Lib pin max_transition 1.5 (SDC 0.75 is the binding limit).
+- 7 slow nets: mem_rdata[1] (1114 um, dfxtp_4), net2469 (wire2469 buf_12, 1763 um = longest net), mem_rdata[24], csr_new[10], net3994 (wire3995), net2562
+  (rebuffer2563), clk port (501 um, SDC inv_2 model). Slack through them >= +1.067 setup max_ss, >= +0.251 hold max_ff. Root: max_wire_length 0 in both repairs.
+- Clock nets in DRV lists: clk port net, clkbuf_2_1_0_clk_regs/X cap 0.2001, macro clk pins. rf_macro/clk 0.234 ss: clkbuf_1_1__f_clk + 480 um wire
+  (CTS_CLK_MAX_WIRE_LENGTH 0). w_data pins have NO max_transition in rf_top.lib -> STA never checks them (worst 0.690 rf w_data[22] max_ss).
+- rf_top internals MEASURED (Magic ext2spice of shipped GDS, ~/regr/pdx-drv/ant/rf_top_flat.spice): clk -> one inverter (0.45 um2) -> rf_ctrl clk_i0 ->
+  rf_drv_inv -> 96 latch gates; each input pin -> one sky130_fd_sc_hd__dlxtn_1 D (0.159 um2). In merged GDS macro subcells get prefix A5_.
+  dlxtn_1 ff hold <= -0.007 over all slews. inv_2 delay +35..61 ps (ss, 0.1->0.234 slew), <=11 ps ff. rf_top.lib slew thresholds 10/90 vs hd 20/80.
+- Macro slacks (my STA): input setup >= +5.46 (max_ss); input hold min_ff +0.04..+0.09 (055 guard); macro-launched setup max_ss +0.66/+0.67/+0.73;
+  MPW 9.38 vs 5.0, min period +9.0, 0 MPW violators at 9 corners.
+- ANTENNA: Magic 8.3.623 antennacheck on final GDS (full extraction, 185 cells) = 10.5 min, 6 flags; ALL artefacts: Magic EFantenna.c restricts only ONE
+  contact type per plane, so the partial island includes same-layer metal reachable only via upper vias (proved with feedback boxes vs DEF islands,
+  script ~/regr/pdx-drv/ant/defisland.py). Magic in this tech = weak cross-check (can also over-credit diodes). Magic Tcl has no `clock` command.
+  OpenROAD check_antennas -verbose on final ODB: 0/0, worst PAR/limit 0.896 (17,299 nets, 192k checks). LibreLane's magic/def/antenna_check.tcl is orphaned.
+- Sky25b rf_top users shipped with max_ss slew 154-788, cap 1-6, OpenROAD antenna 19-63 nets (shuttle metrics) and work in silicon.
+- IR: PSM vectorless nom_tt 0.151 mV (Fs2n2b 0.158) - model looks optimistic, not investigated. Container sta: properties slew_max_rise/fall,
+  sta::check_slew_limits "NULL" 1 [sta::cmd_corner] max, sta::is_clock pin, $net capacitance $corner max (F units) all work; top-level port pins break get_cells.
+- FOLLOW-UP 11-26 ~09:40 (4x4-reviewer accepted WAIVE A-D + OpenROAD primary): (1) SIGN-OFF IR = gate method run-g.sh do_irdrop (ff 1.95 V, act 0.2,
+  36 point sources at the top end of each met4 stripe; ~/regr/fin/psm-vsrc.tcl). Fp190n2j 4.31 mV VGND / 3.84 VPWR, 19.1 mW. Flow step 58 (no VSRC_LOC_FILES):
+  default == -source_type FULL == STRAPS (MEASURED, identical 0.151/0.195 mV) -> source model x10-12, power x2.2 (top-fed at flow power 1.76/1.97 mV).
+  Never quote the flow IR as sign-off. report_power: Macro 0 W (placeholder rf_top.lib has no power) -> macro current missing.
+  (2) fbmatch.py (~/regr/pdx-drv/ant): all 6 Magic flags MEASURED: 49.7-190.9 um of same-net metal outside each gate's <=L island in Magic's feedback.
+  (3) rf_top 10/90 vs hd 20/80 slew conversion = assumed, not verified.

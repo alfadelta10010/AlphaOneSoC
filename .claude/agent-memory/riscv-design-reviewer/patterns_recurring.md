@@ -153,3 +153,24 @@ PPA / area claims
   CLI flags. A changed river-config.ini value is not proof; probe the reference through the flow's own command line
   (pmpaddr probe) before trusting any "expected Spike divergence" label. A trace-length mismatch on a self-detecting test
   means the two models took different branches, not a value-only label.
+
+## 2026-11-26 (adv-verif R4)
+- Random benches whose address pools are "N consecutive random tags per region" never alias across regions: a tag
+  compare that drops one high bit (chip select addr[23], window addr[31]) survives them, and a formal harness that pins
+  the tracked chip cannot see it either. Give every cache/decoder bench pools that share low bits across regions.
+- A redundant mechanism masked by a stronger one (FENCE.I flush under an always-on snoop) is untestable in the normal
+  bench: tie the stronger one off in a scratch copy and check that the weaker one holds alone, plus an ordering mutant
+  with biased stimulus (same-edge events are rare at random).
+
+## 2026-11-26 (adv-verif R3)
+- A doc-mandated loader duty (boot contract mcounteren = 0x7) gets fixed in the doc and never in code: grep sw/ for a writer of
+  every hand-over CSR the contract names. A "reads the written value, as Spike" counter comment is only testable with counting
+  ON (cnt_alias freezes CY): probe csrw+csrr adjacency vs Spike before believing it (mcycle_wr_q: 0x201 vs 0x200).
+
+## 2026-11-26 (adv-verif R2)
+- A guard term whose only triggering state coincides with another term already blocking (PMP lo phase = c0 where ex_rf_ok=0)
+  survives every aligned-case test: build the case where the guard is the ONLY blocker (straddle + upper-half deny) before
+  calling a mutant "test gap" or "equivalent".
+- Hand-written Verilog references: `c ? $signed(x) >>> n : (x >> n)` is a LOGICAL shift (an unsigned ?: arm makes the
+  whole expression unsigned). Compute signed results into separate signed wires/temps. Same for `$signed(a)/$signed(b)` in a ?:.
+- rev-lslot-style gates run the job in the CALLER's cwd (= repo root): relative build outputs land in the checkout. cd first.

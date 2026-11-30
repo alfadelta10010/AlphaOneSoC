@@ -292,7 +292,10 @@ SDTESTS := sdhc: sdsc:+SD_SDSC v1:+SD_V1 rderr:+SD_RDERR=123 wrerr:+SD_WRRESP=0d
            wrerr1:+SD_WRRESP=0d,+SD_WRONCE \
            staterr:+SD_STATUS=01 absent:+SD_ABSENT stuck:+SD_STUCK_DO never:+SD_BUSY=5000 \
            slow:+SD_BUSY=1500 cmd8bad:+SD_CMD8BAD no16:+SD_SDSC,+SD_NO16 \
-           big32g:+SD_SPARSE,+SD_BLKS=67108864 big1t:+SD_SPARSE,+SD_BLKS=2147483648 rdcrc:+SD_RDCRC=123 sdscbig:+SD_SDSC,+SD_SPARSE,+SD_BLKS=4194304
+           big32g:+SD_SPARSE,+SD_BLKS=67108864 big1t:+SD_SPARSE,+SD_BLKS=2147483648 rdcrc:+SD_RDCRC=123 sdscbig:+SD_SDSC,+SD_SPARSE,+SD_BLKS=4194304 \
+           rt50:+SD_RT=50 cmd0bad:+SD_CMD0BAD=16 cmd0never:+SD_CMD0BAD=17 skew1:+SD_SKEW=1 skew6:+SD_SKEW=6 \
+           left1:+SD_LEFT=1 left2:+SD_LEFT=2 left3:+SD_LEFT=3 left4:+SD_LEFT=4 left5:+SD_LEFT=5 left6:+SD_LEFT=6 \
+           left1k0:+SD_LEFT=1,+SD_SKEW=0 left3k0:+SD_LEFT=3,+SD_SKEW=0 left4k0:+SD_LEFT=4,+SD_SKEW=0 left5k0:+SD_LEFT=5,+SD_SKEW=0
 .PHONY: run-sdtest-all
 run-sdtest-all: sdtest $(BUILD)/$(BENCH)/sim $(sdtest_RUNDEP)
 	@for v in $(SDTESTS); do n=$${v%%:*}; a=$$(echo "$${v#*:}" | tr ',' ' '); \
@@ -310,7 +313,7 @@ sdmulti_RUNARGS := +SD_IMAGE=$(BUILD)/fatfs/disk-fat12.hex
 $(eval $(call PAYLOAD,sdmulti))
 SDMULTIS := sdhc: sdsc:+SD_SDSC,+SD_SPARSE,+SD_BLKS=8388608 v1:+SD_V1,+SD_SPARSE,+SD_BLKS=8388608 rdcrc:+SD_RDCRC=203 \
             rderr:+SD_RDERR=203 wrerr:+SD_WRRESP=0d,+SD_WRONCE \
-            big32g:+SD_SPARSE,+SD_BLKS=67108864 big1t:+SD_SPARSE,+SD_BLKS=2147483648
+            big32g:+SD_SPARSE,+SD_BLKS=67108864 big1t:+SD_SPARSE,+SD_BLKS=2147483648 rt50:+SD_RT=50
 .PHONY: sdmulti run-sdmulti run-sdmulti-all
 run-sdmulti-all: sdmulti $(BUILD)/$(BENCH)/sim $(sdmulti_RUNDEP)
 	@for v in $(SDMULTIS); do n=$${v%%:*}; a=$$(echo "$${v#*:}" | tr ',' ' '); \
@@ -318,6 +321,17 @@ run-sdmulti-all: sdmulti $(BUILD)/$(BENCH)/sim $(sdmulti_RUNDEP)
 	  (cd $(BUILD)/sdmulti && $(SIMRUN) +FLASH_FILE=$(BUILD)/sdmulti/flash.hex +UART_DIV=$(UART_DIVISOR) $(sdmulti_RUNARGS) $$a $(RUNARGS) > run-$$n.log 2>&1); \
 	  python3 tools/check_run.py $(BUILD)/sdmulti/run-$$n.log sdmulti/expect-$$n.txt || exit 1; \
 	done; echo "sdmulti: all variants ok"
+
+# SD throughput in core clocks (sdbench/sdbench.c): single and 8-block reads and writes, and FatFs reading
+# DATA.BIN 64 times (1 MB). Built for the board as it is (make sdbench); make run-sdbench runs it on the
+# fat12 image. Not part of make check (about 950 M clocks, 710 M of them FatFs).
+sdbench_SRC    := sdbench/sdbench.c fatfs/diskio_sd.c common/sd.c $(FFB)/ff.c $(FFB)/ffunicode.c $(FFB)/ffsystem.c
+sdbench_CFLAGS := -I$(FFB) -Wno-format -Wno-error
+sdbench_RUNDEP := $(BUILD)/fatfs/disk-fat12.hex
+sdbench_RUNARGS := +SD_IMAGE=$(BUILD)/fatfs/disk-fat12.hex
+$(BUILD)/sdbench/sdbench.elf: $(FFB)/ff.c
+$(eval $(call PAYLOAD,sdbench))
+.PHONY: sdbench run-sdbench
 
 # ── everything ──────────────────────────────────────────────────────────────
 # make check runs every test of the ladder on the bench (about 25 minutes of Verilator on one core): the

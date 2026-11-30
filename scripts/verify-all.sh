@@ -14,12 +14,18 @@
 #   unit      make test-all, then test-seeds with seeds 1..8, then test-wrapper-soc (the mailbox
 #             programs through the pins at 10 and 20 ns, RTL)
 #   directed  tests/directed/run.sh plain, with +RF_X +RF_COLLIDE_X, and soc
-#   formal    tb/formal/run.sh default list on both engines (full verdict lines compared with
-#             scripts/verify-all.expected, depth/timeout env overrides unset), then --nonvac on every harness that has a .nonvac
+#   formal    tb/formal/run.sh default list on both engines (verdict lines compared with
+#             scripts/verify-all.expected without the engine word and induction length, depth/timeout
+#             env overrides unset), then --nonvac on every default-list harness that has a .nonvac
+#             (every copy must report OK, rc 0)
 #   rvfi      tb/rvfi/run.sh, one run per solver family, then the fault matrix (mutants.sh)
-#   mutation  tb/mutate/run.py on the src files changed since BASE (default main); the
-#             kills are compared with LAST (an earlier results.tsv); without LAST the verdict is
-#             NO-BASELINE (not PASS); an ERROR/TIMEOUT row or a partial run is FAIL
+#   mutation  tb/mutate/run.py on the src files changed since BASE (default main), after
+#             run.py --check on those files (a find string that no longer applies, a mutant that
+#             does not compile or an unknown formal harness is FAIL before any bench runs); the
+#             kills are compared with LAST (an earlier results.tsv) per mutant and bench, and per
+#             mutant ID (a mutant LAST killed that no bench kills now, or that has no row, is lost);
+#             without LAST the verdict is NO-BASELINE (not PASS); an ERROR, TIMEOUT, BROKEN or
+#             STILLBORN row or a partial run is FAIL
 #   eqy       tb/eqy/run.sh NETLIST=<nl.v>, all stages including the mutants
 #   gl        scripts/gl build_isa.sh + night.sh on PNL, parts A B C D (SUITES for A-C)
 #   sdf       tb/gls_sdf/run_glitch.sh WORK=SDFDIR, all variants and corners
@@ -98,8 +104,11 @@ st_formal() {
   for v in $(env | sed -n 's/^\([A-Za-z0-9_]*_\(DEPTH\|TIMEOUT\)\)=.*/\1/p') DEPTH BMC_DEPTH NVDEPTH; do unset "$v"; done
   # the full verdict line minus any "(trace: ...; log: ...)" path. The sat leg proves the
   # induction harnesses with yosys sat ("k-induction"), the sby leg with sby ("sby k-induction"):
-  # one expected file serves both legs, so the engine word is dropped; the length is kept
-  norm() { sed -E 's/ \((trace|log): [^)]*\)//g; s/\(sby k-induction,/(k-induction,/; s/ +$//' | sort; }
+  # one expected file serves both legs, so the engine word is dropped, and so is the length: sat prints
+  # the length at which the induction closed, sby the harness's IDEPTH, and they differ whenever
+  # IDEPTH > 1 (cache_pt 1/2, cache_ind 2/4). PROVED is PROVED either way: an induction that needs more
+  # than IDEPTH prints FAILED. The expected file keeps sby's lines as printed.
+  norm() { sed -E 's/ \((trace|log): [^)]*\)//g; s/\(sby k-induction,/(k-induction,/; s/\(k-induction, length [0-9]+\)/(k-induction)/; s/ +$//' | sort; }
   norm < scripts/verify-all.expected > "$OUT/formal.expected"; nexp=$(grep -c . "$OUT/formal.expected")
   for eng in sat sby; do
     FORMAL_ENGINE=$eng OUT_DIR="$OUT/formal_$eng" bash tb/formal/run.sh > "$OUT/formal.$eng.log" 2>&1
@@ -110,10 +119,13 @@ st_formal() {
   # only harnesses of the default list (the names in verify-all.expected); opt-in ones (mem_li, ...) are residuals
   local names=""; for f in tb/formal/*.nonvac; do n=$(basename "$f" .nonvac)
     awk -v n="$n" '$2==n{f=1} END{exit !f}' scripts/verify-all.expected && names="$names $n"; done
-  bash tb/formal/run.sh --nonvac $names > "$OUT/formal.nonvac.log" 2>&1
-  local ok miss er; ok=$(grep -c '^NONVAC-OK' "$OUT/formal.nonvac.log"); miss=$(grep -c '^NONVAC-MISS' "$OUT/formal.nonvac.log"); er=$(grep -c '^NONVAC-ERROR' "$OUT/formal.nonvac.log")
-  txt="$txt nonvac:ok=$ok,miss=$miss,error=$er"
-  [ "$miss" = 0 ] && [ "$er" = 0 ] && [ "$ok" -gt 0 ] || bad=1
+  bash tb/formal/run.sh --nonvac $names > "$OUT/formal.nonvac.log" 2>&1; local nrc=$?
+  local ok miss er want=0; ok=$(grep -c '^NONVAC-OK' "$OUT/formal.nonvac.log"); miss=$(grep -c '^NONVAC-MISS' "$OUT/formal.nonvac.log"); er=$(grep -c '^NONVAC-ERROR' "$OUT/formal.nonvac.log")
+  # every copy must report OK: as many OK lines as copies in the gated .nonvac files (run.sh skips empty,
+  # '#' and 'engine' lines), and rc 0, so a run cut short after its first copies cannot pass
+  for n in $names; do want=$((want + $(grep -cvE '^(#|$|engine )' "tb/formal/$n.nonvac"))); done
+  txt="$txt nonvac:ok=$ok/$want,miss=$miss,error=$er,rc=$nrc"
+  [ "$miss" = 0 ] && [ "$er" = 0 ] && [ "$ok" -gt 0 ] && [ "$ok" = "$want" ] && [ "$nrc" = 0 ] || bad=1
   grep -qE '^(ERROR|NONVAC-ERROR)' "$OUT"/formal.*.log && { vd formal ERROR "$txt"; return; }
   [ $bad = 0 ] && vd formal PASS "$txt" || vd formal FAIL "$txt"
 }
@@ -204,7 +216,15 @@ st_mutation() {
   if [ -z "$files" ]; then vd mutation PASS "no src file changed since $BASE"; return; fi
   oss > /dev/null 2>&1
   local f
-  rm -f "$OUT/mutation.rc"
+  rm -f "$OUT/mutation.rc" "$OUT/mutation.check.rc"; : > "$OUT/mutation.check"
+  # step 0: a src edit that moves a find string makes every mutant of that file BROKEN (or STILLBORN),
+  # and such a row runs no bench at all, so the stage stops here instead of scoring them
+  for f in $files; do
+    python3 tb/mutate/run.py --check --file "$f" >> "$OUT/mutation.check" 2>&1 || echo "$f:$?" >> "$OUT/mutation.check.rc"
+  done
+  if [ -s "$OUT/mutation.check.rc" ]; then
+    vd mutation FAIL "run.py --check: $(grep -cE '^(BROKEN|STILLBORN|DUPLICATE|UNKNOWN-FORMAL) ' "$OUT/mutation.check") bad for $(tr '\n' ' ' < "$OUT/mutation.check.rc")(see mutation.check)"; return
+  fi
   for f in $files; do
     python3 tb/mutate/run.py -j "$JOBS" --file "$f" --benches unit,dir,soc,dir-soc,formal --results "$res" >> "$OUT/mutation.log" 2>&1 \
       || echo "$f:$?" >> "$OUT/mutation.rc"
@@ -212,20 +232,26 @@ st_mutation() {
   python3 - "$res" "${LAST:-}" "$files" > "$OUT/mutation.report" <<'PY'
 import sys, collections
 def load(p):
-    d = {}
+    d, fm = {}, {}
     try:
         for l in open(p):
             c = l.rstrip("\n").split("\t")
-            if len(c) >= 4: d[(c[0], c[2])] = c[3]
+            if len(c) >= 4: d[(c[0], c[2])] = c[3]; fm[c[0]] = c[1]
     except OSError: pass
-    return d
-new = load(sys.argv[1]); old = load(sys.argv[2]) if sys.argv[2] else {}
+    return d, fm
+new, _ = load(sys.argv[1]); old, ofm = load(sys.argv[2]) if sys.argv[2] else ({}, {})
+files = set(sys.argv[3].split())
 cnt = collections.Counter(new.values())
+# per mutant and bench (the bench still runs and no longer kills), and per mutant ID: a mutant of a listed file
+# that LAST killed and no bench kills now (BROKEN/STILLBORN rows key on bench "-", so the first check misses them)
 lost = sorted(k for k, v in old.items() if v.startswith("KILLED") and k in new and not new[k].startswith("KILLED"))
+kn = {m for (m, b), v in new.items() if v.startswith("KILLED")}
+lostm = sorted({m for (m, b), v in old.items() if v.startswith("KILLED") and ofm.get(m) in files and m not in kn})
 print("files: " + sys.argv[3]); print("rows: " + " ".join("%s=%d" % kv for kv in sorted(cnt.items())))
 print("lost kills vs LAST: %s" % (" ".join("%s/%s:%s" % (m, b, new[(m, b)]) for m, b in lost) or ("none" if old else "n/a (no LAST)")))
-print("LOST %d" % len(lost))
-print("BAD %d" % sum(1 for v in new.values() if v in ("ERROR", "TIMEOUT")))
+print("lost mutants vs LAST (killed then, by no bench now): %s" % (" ".join(lostm) or ("none" if old else "n/a (no LAST)")))
+print("LOST %d" % (len(lost) + len(lostm)))
+print("BAD %d" % sum(1 for v in new.values() if v in ("ERROR", "TIMEOUT", "BROKEN", "STILLBORN")))
 PY
   local lost err miss="" sum; lost=$(sed -n 's/^LOST //p' "$OUT/mutation.report"); err=$(sed -n 's/^BAD //p' "$OUT/mutation.report")
   sum=$(sed -n 2p "$OUT/mutation.report")
@@ -233,7 +259,7 @@ PY
   for f in $files; do grep -q "^[^	]*	$f	" "$res" 2>/dev/null || miss="$miss $f"; done
   [ -s "$OUT/mutation.rc" ] && miss="$miss run.py-rc=$(tr '\n' ',' < "$OUT/mutation.rc")"
   if [ ! -s "$res" ] || [ -n "$miss" ]; then vd mutation FAIL "partial run: no rows / non-zero run.py for:${miss:- all} $sum"
-  elif [ "${err:-?}" != 0 ]; then vd mutation FAIL "$sum error-or-timeout-rows=${err:-?} lost-kills=${lost:-?}"
+  elif [ "${err:-?}" != 0 ]; then vd mutation FAIL "$sum error/timeout/broken/stillborn-rows=${err:-?} lost-kills=${lost:-?}"
   elif [ -z "${LAST:-}" ]; then vd mutation NO-BASELINE "$sum (no LAST=<results.tsv>: lost kills cannot be checked)"
   elif [ "${lost:-?}" = 0 ]; then vd mutation PASS "$sum lost-kills=0"
   else vd mutation FAIL "$sum lost-kills=${lost:-?}"; fi
