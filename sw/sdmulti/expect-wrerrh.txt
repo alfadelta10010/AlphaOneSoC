@@ -1,0 +1,19 @@
+# as wrerr, on a card that ends the CMD25 at the refused block (+SD_WRQUIT) and finds command starts bit by bit (+SD_HUNT): the stop tran then begins a command frame, which the 16 bytes of 0xFF after it complete before CS# rises, so the CMD13 is framed right, clears the error, and the next write is fine
++ sd_spi_model: a refused block ended the CMD25 (+SD_WRQUIT)
++ sd_spi_model: a 0xFD with no CMD25 began a command frame (+SD_HUNT)
++ sdmulti: init rc=0 sdhc=1
++ sdmulti: read x8 at 0 rc=0 singles rc=0 same=1
++ sdmulti: read x8 at 4000 rc=0 singles rc=0 same=1
++ sdmulti: write x6 at 200 rc=2
++ sdmulti: singles back rc=0 same=0
++ sdmulti: multi back rc=0 same=0
++ sdmulti: read 199 rc=0, read 206 rc=0
++ sdmulti: write x1 at 300 rc=0
++ sdmulti: read x1 at 300 rc=0 same=1
++ sdmulti: n=0 read rc=1 write rc=1
++ sdmulti: wrap read rc=1 write rc=1
++ sdmulti: past end read rc=1 write rc=1
++ sdmulti: to the last block read rc=0
++ sdmulti: single after rc=0
++ sdmulti: done
++ 0 errors, 0 expected
