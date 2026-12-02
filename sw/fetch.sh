@@ -1,5 +1,6 @@
 #!/bin/sh
-# Fetch the third-party benchmark sources at pinned commits into
+# Fetch the third-party benchmark sources at pinned commits into the directory
+# given (sw/Makefile passes $(BUILD)/third_party), by default
 # ../build/sw/third_party. They are not copied into this repository.
 #
 #   coremark     EEMBC CoreMark (Apache 2.0)
@@ -8,7 +9,7 @@
 #   freertos     FreeRTOS-Kernel V11.1.0 (MIT)
 #   embench-iot  Embench-IoT 1.0 (GPL-3.0-or-later; linked into the benchmark binaries only, never committed here)
 set -e
-TP="$(cd "$(dirname "$0")/.." && pwd)/build/sw/third_party"
+TP="${1:-$(cd "$(dirname "$0")/.." && pwd)/build/sw/third_party}"
 mkdir -p "$TP"
 
 get() { # get <name> <url> <commit>

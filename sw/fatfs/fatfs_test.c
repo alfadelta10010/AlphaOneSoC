@@ -3,7 +3,9 @@
  * file with a long name and a 16 KB file against a checksum, then writes: creates,
  * grows, appends, renames, makes a directory, deletes. The host checks the card
  * image afterwards (sw/tools/fatfs_check.py), so a write that FatFs thinks it made
- * but the card never saw fails there. Stops with PASS through syscon. */
+ * but the card never saw fails there. Stops with PASS through syscon. A card an
+ * earlier run wrote to is first put back as mkdisk.sh made it (tidy), so the test
+ * runs again on the same card. */
 #include <stdlib.h>
 #include <string.h>
 #include "ff.h"
@@ -19,6 +21,53 @@ static uint8_t buf[1024];
 
 static uint8_t pat_data(unsigned i) { return (i * 7 + 3) & 0xFF; }     /* DATA.BIN, mkdisk.sh */
 static uint8_t pat_out(unsigned i)  { return (i * 13 + 5) & 0xFF; }    /* OUT.BIN, written here */
+
+/* Unlink p if it is there; 1 if it was. */
+static int drop(const char *p)
+{
+    FILINFO fi;
+    FRESULT r = f_stat(p, &fi);
+    if (r == FR_NO_FILE || r == FR_NO_PATH)
+        return 0;
+    if (r)
+        FAIL("f_stat(%s) = %d", p, (int)r);
+    CHECK(f_unlink(p));
+    return 1;
+}
+
+/* A card an earlier run wrote to (a board's card is not rewritten between runs; make run-fatfs-again):
+ * put back what mkdisk.sh made, so the test runs again and leaves the same card. A fresh image has
+ * none of this and is not written to. */
+static void tidy(const char *longname)
+{
+    static const char *const made[] = {"NEW/LOG.TXT", "NEW", "RENAMED.BIN", "OUT.BIN", "EMPTY.TXT", "EDGE.BIN"};
+    FILINFO fi;
+    FIL f;
+    UINT n;
+    int done = 0;
+
+    for (unsigned i = 0; i < sizeof made / sizeof made[0]; i++)
+        done += drop(made[i]);
+    done += drop(longname);
+    FRESULT r = f_stat("TRASH.TXT", &fi);
+    if (r == FR_NO_FILE) {
+        CHECK(f_open(&f, "TRASH.TXT", FA_CREATE_NEW | FA_WRITE));
+        CHECK(f_write(&f, "delete me\n", 10, &n));
+        CHECK(f_close(&f));
+        done++;
+    } else if (r)
+        FAIL("f_stat(TRASH.TXT) = %d", (int)r);
+    CHECK(f_stat("APPEND.TXT", &fi));
+    if (fi.fsize > 11) {                                                /* "first line\n", then what runs appended */
+        CHECK(f_open(&f, "APPEND.TXT", FA_READ | FA_WRITE));
+        CHECK(f_lseek(&f, 11));
+        CHECK(f_truncate(&f));
+        CHECK(f_close(&f));
+        done++;
+    }
+    if (done)
+        printf("an earlier run's card: %d changes put back\n", done);
+}
 
 #ifdef FULL
 /* A small card, filled until it is full: the short write, no free cluster, a new file refused, and
@@ -105,6 +154,10 @@ int main(void)
     FATFS *pfs;
     CHECK(f_getfree("", &nfree, &pfs));
     printf("%u free clusters\n", (unsigned)nfree);
+    char longname[130];                                                 /* a 120-character name, made below */
+    memset(longname, 'n', 120);
+    strcpy(longname + 120, ".txt");
+    tidy(longname);
 
     /* the root directory */
     CHECK(f_opendir(&d, "/"));
@@ -234,9 +287,6 @@ int main(void)
     CHECK(f_close(&f));
 
     /* a 120-character name */
-    char longname[130];
-    memset(longname, 'n', 120);
-    strcpy(longname + 120, ".txt");
     CHECK(f_open(&f, longname, FA_CREATE_NEW | FA_WRITE));
     CHECK(f_close(&f));
     CHECK(f_stat(longname, &fi));

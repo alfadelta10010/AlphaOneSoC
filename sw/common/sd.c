@@ -546,7 +546,9 @@ int sd_write(uint32_t lba, const void *buf)
 /* CMD25: n blocks to lba in one transfer: each block is the token 0xFC, 512 bytes and a CRC16 (not checked in SPI
  * mode, sent as 0xFFFF as sd_write does), answered by a data response and busy; the stop token 0xFD ends it. A
  * block the card refuses ends the transfer (the stop token, then CMD13 reads and clears the error) with code 2;
- * the blocks before it were taken. */
+ * the blocks before it were taken. The 0xFD is followed by 17 bytes, as in drain(): a card that already left the
+ * CMD25 (on a write error) takes it for the start of a command frame, which they end before CS# rises, so the
+ * CMD13 is framed right. */
 int sd_write_blocks(uint32_t lba, const void *buf, uint32_t n)
 {
     const uint8_t *p = buf;
@@ -571,7 +573,8 @@ int sd_write_blocks(uint32_t lba, const void *buf, uint32_t n)
             rc = 2;
     }
     xfer(0xFD);                          /* stop tran */
-    xfer(0xFF);                          /* one byte before the busy */
+    for (int i = 0; i < 17; i++)         /* the byte before the busy, and 16 that end a frame the 0xFD began */
+        xfer(0xFF);
     if (wait_busy() && !rc)
         rc = 3;
     cs_high();

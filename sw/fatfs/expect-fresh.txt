@@ -1,0 +1,2 @@
+# The run on a fresh card (make run-fatfs): nothing to put back
+- an earlier run's card

@@ -2,13 +2,14 @@
 # The DDR sweep over a grid of Pmod timings (TIMEOUT=<s> per run, default 300: Verilator needs about 20 s, Icarus about
 # 30 times that, so give it TIMEOUT=7200), on the bench that make -C sw bench built:
 #   make -C sw ddr bench && sw/tools/ddr_matrix.sh [jobs]
+# BUILD=<dir> takes the build from <dir> (relative to sw/), as make's BUILD (default build/sw; sw/Makefile passes it).
 # For every combination of the device's output delay (+QSPI_DELAY, +QSPI_HOLD), the rd_late strap and
 # extra skew on the SCK and IO paths (+QSPI_SCK_DLY_PS, +QSPI_IO_DLY_PS) it boots the ddr payload and
 # has ddr_check.py compare the loader's choice with the rule and check the flash read-back. The
 # combinations the bench cannot boot at all (SDR itself cannot read the flash, so the loader never prints) are counted and listed, not failed:
 # they are outside the SDR timing the bench's Pmod model supports at the bench clock (CHIP_TCLK_NS, 19 ns; the golden file is that clock's). Negative delays are not used: the bench cannot schedule them.
 cd "$(dirname "$0")/.." || exit 1
-B=$(cd ../build/sw && pwd)
+B=$(cd "${BUILD:-../build/sw}" && pwd) || exit 1
 JOBS=${1:-4}
 OUT=$B/ddr-matrix
 rm -rf "$OUT"; mkdir -p "$OUT"
