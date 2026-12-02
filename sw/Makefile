@@ -49,7 +49,7 @@ ifeq ($(filter clean bench,$(MAKECMDGOALS)),$(MAKECMDGOALS))
 else ifneq ($(words $(wildcard $(TP)/embench-iot/support/main.c $(TP)/coremark/core_main.c \
         $(TP)/riscv-tests/benchmarks/dhrystone/dhrystone.c $(TP)/fatfs/source/ff.c \
         $(TP)/freertos/tasks.c)),5)
-FETCH_RC := $(shell ./fetch.sh >&2; echo $$?)
+FETCH_RC := $(shell ./fetch.sh $(TP) >&2; echo $$?)
 ifneq ($(FETCH_RC),0)
 $(error fetch.sh failed ($(FETCH_RC)); see above)
 endif
@@ -59,9 +59,9 @@ endif
 all: hello
 
 fetch:
-	./fetch.sh
+	./fetch.sh $(TP)
 $(TP)/coremark/core_main.c $(TP)/riscv-tests/benchmarks/dhrystone/dhrystone.c $(TP)/fatfs/source/ff.c $(TP)/freertos/tasks.c:
-	./fetch.sh
+	./fetch.sh $(TP)
 
 # A <dir>/flags file holds the flags and toolchain a build used and is rewritten only when
 # they change, so an ELF depends on them (BENCH_OPT, CM_ITER, GSF, CFLAGS on the command
