@@ -50,6 +50,14 @@
 //     6 = as 1, but the block is 512 bytes of 0x01 (as small integers in a FAT sector), so the host polling for
 //     CMD0's R1 reads 0x01 from the data.
 //     The commands ignored are not errors; the transfer is not counted in n_cmd, n_rd_blk or n_wr_blk.
+//     +SD_HUNT: a card that finds tokens and command starts bit by bit, as the Arty's 16 GB SDHC card did
+//     (11-30, sw/sdcut sdcutd1..3): waiting for a CMD25 token, the FF 4x of a command holds 11111101 two bits
+//     off, so the command is lost and the CMD25 stops there (stuff byte, 16 to 31 busy bytes, in which a command
+//     is ignored, not an error: the host cannot know of that busy); with no write running, a 0xFD is no token,
+//     its trailing 01 starts a command frame (CMD63, 48 bits, 42 after the 0xFD) that stays open while CS# is
+//     high (SCK with CS# high is not counted) and is completed by the next bytes with CS# low, whatever they
+//     are; its R1 (illegal command, 0x04) comes back 6 bits off (bytes C1 3F) and the rest of a command the
+//     frame ended in is lost up to the next 0xFF. Not with +SD_SKEW.
 //   * capacity: +SD_BLKS=<n> sets the card's size in blocks (default: DISK_BLKS with a disk, else unbounded);
 //     CMD9 (SDHC/SDXC only) answers a CSD version 2 with C_SIZE = n / 1024 - 1, so 67108864 blocks is a 32 GB card;
 //     a read or write at or beyond n is refused (R1 0x40, an error unless +SD_EXPECT). +SD_SPARSE: the blocks
@@ -73,7 +81,7 @@
 // token or 0xFF, and while it is busy any byte but 0xFF, is ignored, and an error
 // only in the CS# select of the command (after CS# went high and low again the
 // host has lost the transfer, as after a reset, and sends what a recovery sends).
-// A 0xFD with no write running is ignored (a recovery sends one blind).
+// A 0xFD with no write running is ignored (a recovery sends one blind), but for +SD_HUNT.
 //
 // Races: a CS# edge and an SCK edge at the same timestamp are counted in
 // n_race, never as an SCK edge; the comparison is on time stamps, not event
@@ -106,6 +114,11 @@ module sd_spi_model #(
     integer n_skewed = 0;                   // commands misread out of step
     reg     skew_said = 1'b0;
     integer left = 0;                       // +SD_LEFT
+    reg     hunt = 1'b0;                    // +SD_HUNT
+    integer jbits = 0;                      // +SD_HUNT: bits still to come of a frame a 0xFD began
+    reg     jskip = 1'b0;                   // +SD_HUNT: the rest of a lost command, up to the next 0xFF
+    integer n_junk = 0, n_hstop = 0;        // +SD_HUNT: frames a 0xFD began; CMD25s a command's FF 4x stopped
+    reg     hbusy = 1'b0;                   // +SD_HUNT: in the busy of such a stop, a command is ignored
     reg     left_on = 1'b0;                 // the transfer +SD_LEFT left is still running
     integer n_sel = 0, w_sel = -1;          // CS# selects so far; the one in which the CMD24/25 came
     reg     sdsc = 1'b0, v1 = 1'b0;         // +SD_SDSC, +SD_V1
@@ -132,6 +145,7 @@ module sd_spi_model #(
         if ($value$plusargs("SD_CMD0BAD=%d", cmd0bad_n)) ;
         if ($value$plusargs("SD_SKEW=%d", skew)) skew = skew % 8;
         if ($value$plusargs("SD_LEFT=%d", left)) ;
+        hunt = $test$plusargs("SD_HUNT");
         v1   = $test$plusargs("SD_V1");
         if ($value$plusargs("SD_RDERR=%d", rderr_blk)) ;
         if ($value$plusargs("SD_RDCRC=%d", rdcrc_blk)) ;
@@ -469,6 +483,17 @@ module sd_spi_model #(
     task on_rx_byte(input [7:0] b);
         integer i;
         begin
+            if (jbits > 0) begin                     // +SD_HUNT: in a frame a 0xFD began
+                jbits = jbits - 8;
+                if (jbits <= 0) begin                // it ends in this byte: CMD63, illegal, R1 6 bits off
+                    jbits = 0; jskip = 1'b1;
+                    for (i = 0; i < 4; i = i + 1) push(8'hFF, 1'b0);
+                    push(8'hC1, 1'b0); push(8'h3F, 1'b0);
+                end
+            end
+            else if (jskip && b != 8'hFF) ;          // +SD_HUNT: the rest of a command lost
+            else begin
+            jskip = 1'b0;
             case (rxs)
                 RX_IDLE: begin
                     if (b[7:6] == 2'b01) begin
@@ -483,6 +508,11 @@ module sd_spi_model #(
                             $display("sd_spi_model: card back in step after %0d misread commands", n_skewed);
                         end
                     end
+                    else if (b == 8'hFD && hunt) begin   // its trailing 01 starts a frame
+                        jbits = 42;
+                        if (n_junk == 0) $display("sd_spi_model: a 0xFD with no CMD25 began a command frame (+SD_HUNT)");
+                        n_junk = n_junk + 1;
+                    end
                     else if (b != 8'hFF && b != 8'hFD) err("bad start byte");
                 end
                 RX_ARG: begin
@@ -490,7 +520,11 @@ module sd_spi_model #(
                     if (nfr == 6) begin
                         if (fr[5][0] !== 1'b1) err("command end bit not 1");
                         rxs = RX_IDLE;
-                        if (!nrc_bad && !skewed) exec_cmd;
+                        if (hbusy && busy_cnt > 0) ;          // +SD_HUNT: the host cannot know of this busy
+                        else begin
+                            hbusy = 1'b0;
+                            if (!nrc_bad && !skewed) exec_cmd;
+                        end
                     end
                 end
                 W_TOKEN: begin
@@ -510,6 +544,14 @@ module sd_spi_model #(
                             left_on = 1'b0;
                             $display("sd_spi_model: the left CMD25 stopped by 0xFD");
                         end
+                    end
+                    else if (hunt && wmulti && b[7:6] == 2'b01) begin   // 11111101 two bits off in FF 4x
+                        push(8'hFF, 1'b0);
+                        wbusy = 16 + rn(16);                 // the Arty's card: 16 bytes of 00 after that CMD0
+                        for (i = 0; i < wbusy; i = i + 1) push(8'h00, 1'b1);
+                        wmulti = 1'b0; rxs = RX_IDLE; jskip = 1'b1; left_on = 1'b0; hbusy = 1'b1;
+                        if (n_hstop == 0) $display("sd_spi_model: a command's FF 4x stopped the CMD25 two bits off (+SD_HUNT)");
+                        n_hstop = n_hstop + 1;
                     end
                     else if (b != 8'hFF && w_sel == n_sel)
                         err(wmulti ? "write: not 0xFC, 0xFD or 0xFF while waiting for the token" : "write: not 0xFE or 0xFF while waiting for the token");
@@ -545,6 +587,7 @@ module sd_spi_model #(
                     end
                 end
             endcase
+            end
         end
     endtask
 

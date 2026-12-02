@@ -368,7 +368,10 @@ test-soc-periph: $(BUILD_DIR)
 # CMD0 reads a false R1 0x01, CMD8 then reads data and the try fails), sd_init_left4k0 one left 100 bytes into a
 # CMD25 block that also counts SCK rises with CS# high (+SD_SKEW=0: no pulse after the first failed try).
 # sd_reboot_wa and _wb (tests/soc/sd_reboot_w.S) reboot in the middle of a CMD25 to block 12288 (100 bytes
-# into the block; waiting for the next token) and initialise the card again.
+# into the block; waiting for the next token) and initialise the card again. sd_init_left3h and sd_reboot_wbh
+# run a card left waiting for a CMD25 token that finds tokens and command starts bit by bit (+SD_HUNT, as the
+# Arty's 16 GB card): the first CMD0 stops the CMD25 two bits off, and the drain's 0xFD then begins a command
+# frame that only the 16 bytes of 0xFF after it complete before CS# rises.
 # `make test-soc-spi MB_UART=1` also sends the reports over the UART;
 # `ONLY="sd_init sd_b1"` runs just those labels.
 RB_DLY_A ?= 900
@@ -381,6 +384,7 @@ SOC_SPI_RUNS := "sd_init;sd_init;;" "sd_init_busy0;sd_init;;+SD_BUSY=0" "sd_b1_p
 	"sd_init_left1;sd_init;;+SD_LEFT=1" "sd_init_left2;sd_init;;+SD_LEFT=2" "sd_init_left5;sd_init;;+SD_LEFT=5" \
 	"sd_init_left6;sd_init;;+SD_LEFT=6" "sd_init_left4k0;sd_init;;+SD_LEFT=4 +SD_SKEW=0" \
 	"sd_reboot_wa;sd_reboot_wa;;" "sd_reboot_wb;sd_reboot_wb;;" \
+	"sd_init_left3h;sd_init;;+SD_LEFT=3 +SD_HUNT" "sd_reboot_wbh;sd_reboot_wb;;+SD_HUNT" \
 	"sd_reboot_a;sd_reboot;-DRB_DLY=$(RB_DLY_A);" "sd_reboot_b;sd_reboot;-DRB_DLY=$(RB_DLY_B);"
 SOC_SPI_DIR := $(BUILD_DIR)/soc_spi
 test-soc-spi: $(BUILD_DIR)
