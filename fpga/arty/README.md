@@ -294,4 +294,30 @@ Images from `git archive 3d9e11b` (`$ARTY_WORK/tft/r5/`); ab76e26 changes commen
 
 Diagnosis (v6d; variants of sd_reboot_w.S in `$ARTY_WORK/tft/r5d/`, not in git): with boot 2 passing at once (card left in the CMD25 token wait, `wbx`, or 100 bytes into a block, `wax`) and a bitstream reload before the next program, sw/sdtest passed with tries 1 (3/3), so on this card the reload already ends the CMD25 before sd.c runs. sd_init (SD_CARD_INIT) after `wbx` PASS 1/1, after `wax` **FAIL** 02 / 0x3F 1/1.
 
-**Known gap (driver owner's decision, documented in tests/soc/spi_drv.S and sd_reboot_w.S at ab76e26):** SD_CARD_INIT (the tests/soc driver, 400 kHz) does not recover this card from a CMD25 a soft reset left waiting for a token, and once not after a reload that followed a cut inside a block (0x3F = an R1 ending in 00 read 6 bits off, every try); cause not found. sw/common/sd.c (same bytes, 100 kHz) recovered from every state the board gave it (tries 1 or 2, 0 failures), but its 0xFD path is proven against tb/sd_spi_model.v only, since no run left a CMD25 open when it started. A CMD24 left waiting for its token is not recovered by either driver. In simulation (test-soc-spi) sd_reboot_wa and _wb pass. Possible follow-up: per-try trace build, a 100 kHz SD_CARD_INIT, 0xFD followed by 16 x 0xFF, a C test that cuts a CMD25 and calls sd_init without a reload.
+**Known gap (driver owner's decision, documented in tests/soc/spi_drv.S and sd_reboot_w.S at ab76e26; closed at ab7828f, see the next section):** SD_CARD_INIT (the tests/soc driver, 400 kHz) does not recover this card from a CMD25 a soft reset left waiting for a token, and once not after a reload that followed a cut inside a block (0x3F = an R1 ending in 00 read 6 bits off, every try); cause not found. sw/common/sd.c (same bytes, 100 kHz) recovered from every state the board gave it (tries 1 or 2, 0 failures), but its 0xFD path is proven against tb/sd_spi_model.v only, since no run left a CMD25 open when it started. A CMD24 left waiting for its token is not recovered by either driver. In simulation (test-soc-spi) sd_reboot_wa and _wb pass. Possible follow-up: per-try trace build, a 100 kHz SD_CARD_INIT, 0xFD followed by 16 x 0xFF, a C test that cuts a CMD25 and calls sd_init without a reload.
+
+### A CMD25 cut by a soft reset, no reload (sw/sdcut, review SF8), and the fix at ab7828f (11-30 / 12-01; bitstream t1; run dirs $ARTY_WORK/tft/v7/ `seq7.sh`, v8/ `seq8.sh`, v9/ `seq9.sh`)
+
+sw/sdcut boots twice; a marker in PSRAM survives the soft reboot. Boot 1 runs sd_init and starts a CMD25 at block 15558400 (sd_blocks/2 + 256). CUT=1 stops 100 bytes into the block; CUT=2 stops after a whole block, its data response and busy, so the card waits for the next token. Boot 1 then reboots with no bitstream reload, and boot 2's sd_init must recover the card (CUT=2 also reads the block back). Each sdcut capture spans both boots; every other program starts after a t1 reload.
+
+v7, images at a0af071 (`$ARTY_WORK/tft/r6/`):
+
+| test | result |
+|---|---|
+| sdcut1 x3 | PASS, cmd0 tries 2 |
+| **sdcut2** x3 | **FAIL 3/3**: boot 2's sd_init rc=1 after 17 tries. The next 2-3 programs' inits also failed, then the card recovered by itself (tries 1) |
+
+v8, diagnosis builds at 980629f (sdcutd1..3, `$ARTY_WORK/tft/r7/`; boot 2 runs the CMD0/CMD8 tries itself, logging each, in rounds 5 s apart): DIAG=1 (as sd.c) and DIAG=2 (an SCK pulse with CS# low after the drain) failed all 17 tries of round 0, every one reading `w=ffffc13f...` (R1 0x04 read 2 bits off), and recovered in round 1 on try 1, x2 each. DIAG=3 (16 x 0xFF after the drain's 0xFD) recovered in round 0 on try 2, x2. Cause: a card waiting for a CMD25 token takes CMD0's "FF 40" as the stop-tran token 2 bits off and goes busy (try 1 reads 00). It has then left the CMD25, so each drain's 0xFD starts a 48-bit command frame; ready_wait returns while that frame is open and CS# goes high, and the next CMD0 is misframed. SCK pulses, with CS# high or low, do not end the frame; the bytes of 0xFF after the 0xFD do (review N14).
+
+v9, the fix at ab7828f (`$ARTY_WORK/tft/r8/`; sd.c and SD_CARD_INIT drain with 0xFD then 17 x 0xFF before the ready wait; SD_CARD_INIT's try needs a CMD8 R1 of 01, review N13); 30 runs, 0 failures:
+
+| test | result |
+|---|---|
+| sdcut1 x3, sw/sdtest after each | PASS, cmd0 tries 2; sdtest PASS, tries 1 |
+| sdcut2 x3, sw/sdtest after each | PASS, cmd0 tries 2, readback 15558400 match=1; sdtest PASS, tries 1 |
+| sd_reboot_wa x3, sd_init after each | PASS; sd_init PASS |
+| sd_reboot_wb x3, sd_init after each | PASS (was FAIL 3/3 at 3d9e11b); sd_init PASS |
+| sw/sdtest, sw/sdmulti, sw/sdbench | PASS, cmd0 tries 1 |
+| spi_mixed, sd_init, sd_cs | PASS |
+
+The SF8 gap and the sd_reboot_wb known gap above are closed on this card. A CMD24 cut while waiting for its token was not part of these runs.
