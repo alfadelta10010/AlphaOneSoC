@@ -54,10 +54,12 @@
 //     (11-30, sw/sdcut sdcutd1..3): waiting for a CMD25 token, the FF 4x of a command holds 11111101 two bits
 //     off, so the command is lost and the CMD25 stops there (stuff byte, 16 to 31 busy bytes, in which a command
 //     is ignored, not an error: the host cannot know of that busy); with no write running, a 0xFD is no token,
-//     its trailing 01 starts a command frame (CMD63, 48 bits, 42 after the 0xFD) that stays open while CS# is
-//     high (SCK with CS# high is not counted) and is completed by the next bytes with CS# low, whatever they
-//     are; its R1 (illegal command, 0x04) comes back 6 bits off (bytes C1 3F) and the rest of a command the
-//     frame ended in is lost up to the next 0xFF. Not with +SD_SKEW.
+//     its trailing 01 starts a command frame (CMD63, 48 bits: the 01 and 46 after the 0xFD, so it ends in the
+//     sixth byte) that stays open while CS# is high (SCK with CS# high is not counted) and is completed by the
+//     next bytes with CS# low, whatever they are; its R1 (illegal command, 0x04) comes back 6 bits off (bytes
+//     C1 3F) and the rest of a command the frame ended in is lost up to the next 0xFF. The model keeps the frame
+//     open for any time; the board's card dropped it within 5 s (sdcutd1/d2 recovered at try 1 of the next
+//     round), so the model is the stricter. Not with +SD_SKEW (a $fatal).
 //   * capacity: +SD_BLKS=<n> sets the card's size in blocks (default: DISK_BLKS with a disk, else unbounded);
 //     CMD9 (SDHC/SDXC only) answers a CSD version 2 with C_SIZE = n / 1024 - 1, so 67108864 blocks is a 32 GB card;
 //     a read or write at or beyond n is refused (R1 0x40, an error unless +SD_EXPECT). +SD_SPARSE: the blocks
@@ -146,6 +148,7 @@ module sd_spi_model #(
         if ($value$plusargs("SD_SKEW=%d", skew)) skew = skew % 8;
         if ($value$plusargs("SD_LEFT=%d", left)) ;
         hunt = $test$plusargs("SD_HUNT");
+        if (hunt && skew >= 0) $fatal(1, "sd_spi_model: +SD_HUNT does not model +SD_SKEW");
         v1   = $test$plusargs("SD_V1");
         if ($value$plusargs("SD_RDERR=%d", rderr_blk)) ;
         if ($value$plusargs("SD_RDCRC=%d", rdcrc_blk)) ;
@@ -509,7 +512,7 @@ module sd_spi_model #(
                         end
                     end
                     else if (b == 8'hFD && hunt) begin   // its trailing 01 starts a frame
-                        jbits = 42;
+                        jbits = 46;
                         if (n_junk == 0) $display("sd_spi_model: a 0xFD with no CMD25 began a command frame (+SD_HUNT)");
                         n_junk = n_junk + 1;
                     end
