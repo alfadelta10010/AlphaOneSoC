@@ -2,7 +2,7 @@
 # The DDR sweep over a grid of Pmod timings (TIMEOUT=<s> per run, default 300: Verilator needs about 20 s, Icarus about
 # 30 times that, so give it TIMEOUT=7200), on the bench that make -C sw bench built:
 #   make -C sw ddr bench && sw/tools/ddr_matrix.sh [jobs]
-# BUILD=<dir> takes the build from <dir>, as make's BUILD (default build/sw; sw/Makefile passes it).
+# BUILD=<dir> takes the build from <dir> (relative to sw/), as make's BUILD (default build/sw; sw/Makefile passes it).
 # For every combination of the device's output delay (+QSPI_DELAY, +QSPI_HOLD), the rd_late strap and
 # extra skew on the SCK and IO paths (+QSPI_SCK_DLY_PS, +QSPI_IO_DLY_PS) it boots the ddr payload and
 # has ddr_check.py compare the loader's choice with the rule and check the flash read-back. The

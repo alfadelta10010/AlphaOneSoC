@@ -2,7 +2,7 @@
 # The loader's failure paths: every damaged header must stop with the right code and message, and the
 # unknown flag bits must be ignored. Needs the hello payload and the bench built:
 #   make -C sw hello bench && sw/tools/loader_neg.sh
-# BUILD=<dir> takes the build from <dir>, as make's BUILD (default build/sw; sw/Makefile passes it).
+# BUILD=<dir> takes the build from <dir> (relative to sw/), as make's BUILD (default build/sw; sw/Makefile passes it).
 cd "$(dirname "$0")/.." || exit 1
 B=$(cd "${BUILD:-../build/sw}" && pwd) || exit 1
 fail=0; n=0
