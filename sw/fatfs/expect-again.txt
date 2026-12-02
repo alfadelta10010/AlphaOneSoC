@@ -1,0 +1,3 @@
+# make run-fatfs-again: the card a passing run left, put back before the test
+# (NEW/LOG.TXT, NEW, RENAMED.BIN and EMPTY.TXT unlinked, TRASH.TXT made again, APPEND.TXT cut to its first line)
++ an earlier run's card: 6 changes put back

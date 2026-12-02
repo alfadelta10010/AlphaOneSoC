@@ -55,7 +55,7 @@ $(error fetch.sh failed ($(FETCH_RC)); see above)
 endif
 endif
 
-.PHONY: bench-pins bench-gl ddrdt run-ddrdt fatfsfull run-fatfsfull sdtest run-sdtest ddr ddrwd ddrrb ddrwd0 ddrdf run-ddr run-ddrwd run-ddrrb run-ddrwd0 run-ddrdf bench-icarus all hello monitor fatfs run-fatfs freertos run-freertos coremark dhrystone run-hello run-coremark run-dhrystone bench fetch clean embench embench-score
+.PHONY: bench-pins bench-gl ddrdt run-ddrdt fatfsfull run-fatfsfull run-fatfs-again sdtest run-sdtest ddr ddrwd ddrrb ddrwd0 ddrdf run-ddr run-ddrwd run-ddrrb run-ddrwd0 run-ddrdf bench-icarus all hello monitor fatfs run-fatfs freertos run-freertos coremark dhrystone run-hello run-coremark run-dhrystone bench fetch clean embench embench-score
 all: hello
 
 fetch:
@@ -149,8 +149,10 @@ DISK ?= fat12
 SD   ?= sdhc
 fatfs_TYPE   := $(if $(filter fat12,$(DISK)),FAT12,$(if $(filter fat32,$(DISK)),FAT32,FAT16))
 fatfs_SDARG  := $(if $(filter sdsc,$(SD)),+SD_SDSC,$(if $(filter v1,$(SD)),+SD_V1,))
-fatfs_RUNDEP := $(BUILD)/fatfs/disk-$(DISK).hex
-fatfs_RUNARGS := +SD_IMAGE=$(BUILD)/fatfs/disk-$(DISK).hex +SD_DUMP=$(BUILD)/fatfs/dump.hex $(fatfs_SDARG) \
+fatfs_IMAGE  := $(BUILD)/fatfs/disk-$(DISK).hex
+fatfs_EXPECT := fatfs/expect.txt fatfs/expect-fresh.txt
+fatfs_RUNDEP := $(fatfs_IMAGE)
+fatfs_RUNARGS := +SD_IMAGE=$(fatfs_IMAGE) +SD_DUMP=$(BUILD)/fatfs/dump.hex $(fatfs_SDARG) \
                  $(if $(filter fat32,$(DISK)),+SD_SPARSE +SD_BLKS=70000)
 fatfs_CHECK  := python3 tools/fatfs_check.py $(BUILD)/fatfs/dump.hex $(if $(filter fat32,$(DISK)),--fat32) && grep -q "mounted $(fatfs_TYPE)" $(BUILD)/fatfs/$(RUNLOG)
 $(BUILD)/fatfs/disk-%.hex: tools/mkdisk.sh tools/img2hex.py
@@ -158,6 +160,12 @@ $(BUILD)/fatfs/disk-%.hex: tools/mkdisk.sh tools/img2hex.py
 	./tools/mkdisk.sh $(BUILD)/fatfs/disk-$*.img $@ $*
 $(BUILD)/fatfs/fatfs.elf: $(FFB)/ff.c
 $(eval $(call PAYLOAD,fatfs))
+# The test again on the card the last run-fatfs left (give the same DISK and SD), as a board's card is
+# not rewritten between runs: fatfs_test.c puts back what that run changed, and the same host check holds.
+.PHONY: run-fatfs-again
+run-fatfs-again:
+	cp $(BUILD)/fatfs/dump.hex $(BUILD)/fatfs/again.hex
+	$(MAKE) run-fatfs fatfs_IMAGE=$(BUILD)/fatfs/again.hex fatfs_EXPECT="fatfs/expect.txt fatfs/expect-again.txt"
 # The same test with a 128 KB card filled until it is full (-DFULL): make run-fatfsfull
 fatfsfull_SRC    := $(fatfs_SRC)
 fatfsfull_CFLAGS := $(fatfs_CFLAGS) -DFULL
@@ -384,6 +392,7 @@ check:
 	$(MAKE) run-fatfs DISK=fat12 SD=sdhc
 	$(MAKE) run-fatfs DISK=fat16 SD=sdsc
 	$(MAKE) run-fatfs DISK=mbr SD=v1
+	$(MAKE) run-fatfs-again DISK=mbr SD=v1
 	$(MAKE) run-fatfs DISK=fat32 SD=sdhc
 	$(MAKE) run-fatfsfull
 	$(MAKE) run-freertos
