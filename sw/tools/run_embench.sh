@@ -3,11 +3,12 @@
 # each run, and print the Embench speed score.
 #
 #   make bench embench && tools/run_embench.sh [jobs]
+# BUILD=<dir> takes the build from <dir>, as make's BUILD (default build/sw; sw/Makefile passes it).
 #
 # At scale factor 1 one benchmark is about 150 to 500 million clocks, i.e.
 # minutes of Verilator each; the whole suite wants the sandbox, not a laptop.
 cd "$(dirname "$0")/.." || exit 1
-BUILD=$(cd ../build/sw && pwd)
+BUILD=$(cd "${BUILD:-../build/sw}" && pwd) || exit 1
 JOBS=${1:-4}
 MAXC=${MAXC:-2000000000}      # tb_sw counts cycles in a 32-bit integer
 

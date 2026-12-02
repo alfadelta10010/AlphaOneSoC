@@ -2,8 +2,9 @@
 # The loader's failure paths: every damaged header must stop with the right code and message, and the
 # unknown flag bits must be ignored. Needs the hello payload and the bench built:
 #   make -C sw hello bench && sw/tools/loader_neg.sh
+# BUILD=<dir> takes the build from <dir>, as make's BUILD (default build/sw; sw/Makefile passes it).
 cd "$(dirname "$0")/.." || exit 1
-B=$(cd ../build/sw && pwd)
+B=$(cd "${BUILD:-../build/sw}" && pwd) || exit 1
 fail=0; n=0
 for v in magic erased size_big load_low load_high load_unal size_unal size_zero entry_low entry_end sum_payload sum_header flags_unknown; do
   n=$((n+1))

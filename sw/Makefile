@@ -397,14 +397,14 @@ check:
 	$(MAKE) run-sdcut1
 	$(MAKE) run-sdcut2
 	$(MAKE) run-sdcut2h
-	tools/loader_neg.sh
-	tools/ddr_matrix.sh
+	BUILD=$(BUILD) tools/loader_neg.sh
+	BUILD=$(BUILD) tools/ddr_matrix.sh
 	@echo "make check: everything passed"
 check-bench:
 	$(MAKE) run-dhrystone
 	$(MAKE) run-coremark CM_ITER=70 RUNARGS=+MAX_CYCLES=2000000000
 	$(MAKE) embench
-	tools/run_embench.sh 3
+	BUILD=$(BUILD) tools/run_embench.sh 3
 
 # ── the bench ───────────────────────────────────────────────────────────────
 # Verilator by default. The same bench builds with Icarus (the reference simulator, about 30x
