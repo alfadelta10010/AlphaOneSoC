@@ -4,7 +4,7 @@
 # then arty-enc28j60.dtb. Pack with pack-enc.sh. Run on the sandbox (heavy: through its slot gate).
 #   ENC_KSRC       the built v13 kernel tree          (default $HOME/v13/lx/linux-6.8-rc1)
 #   ENC_WORK       work dir: lx/ (the copy), the DTB  (default $HOME/enc-work)
-#   ENC_INITRAMFS  the rootfs cpio built into Image   (default $HOME/v13/br-bin/rootfs.cpio)
+#   ENC_INITRAMFS  the rootfs cpio built into Image   (default: sw/linux/recipe/build.sh's, $LINUX_WORK/deliver/rootfs.cpio)
 #   CROSS_COMPILE  (default riscv64-unknown-elf-), JOBS (default 3)
 set -euo pipefail
 R=$(cd "$(dirname "$0")" && pwd); TOP=$(cd "$R/../.." && pwd)
@@ -15,7 +15,7 @@ mkdir -p "$W/dts"
 cp "$R/irqchip/irq-alphaone-gpio.c" "$L/drivers/irqchip/"
 grep -q ALPHAONE_GPIO_INTC "$L/drivers/irqchip/Kconfig" || patch -d "$L" -p1 < "$R/irqchip/kbuild.patch"
 cp "$R/kernel-enc.config" "$L/.config"
-"$L/scripts/config" --file "$L/.config" --set-str INITRAMFS_SOURCE "${ENC_INITRAMFS:-$HOME/v13/br-bin/rootfs.cpio}"
+"$L/scripts/config" --file "$L/.config" --set-str INITRAMFS_SOURCE "${ENC_INITRAMFS:-${LINUX_WORK:-$HOME/linux-work}/deliver/rootfs.cpio}"
 $K olddefconfig
 nice -n 10 $K -j"${JOBS:-3}" Image
 cp "$TOP/docs/alphaone-4x4.dts" "$TOP/docs/devicetree-4x4.dtsi" "$R/arty-enc28j60.dts" "$W/dts/"
