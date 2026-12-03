@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: GPL-2.0-only OR MIT
+/* AlphaOneSoC 4x4 on the Arty A7 with an ENC28J60 Ethernet module on the SPI bus (no TFT, no SD card).
+ * Wiring (fpga/arty/README.md): CS# uo_out[0] (JC1), MOSI uo_out[1] (JC2), SCK uo_out[3] (JC4),
+ * MISO ui_in[1] (JA2), RST# uo_out[6] (JC9), INT# ui_in[7] (JA10), 3.3 V and GND from JC.
+ *
+ * Build next to docs/alphaone-4x4.dts and docs/devicetree-4x4.dtsi:
+ *   dtc -I dts -O dtb -o arty-enc28j60.dtb arty-enc28j60.dts
+ * The kernel needs CONFIG_ALPHAONE_GPIO_INTC (sw/linux4x4/irqchip), CONFIG_ENC28J60 and, for ip=dhcp,
+ * CONFIG_IP_PNP_DHCP. */
+
+/include/ "alphaone-4x4.dts"
+
+/ {
+	model = "AlphaOneSoC 4x4 (FyraCore RV32IMAC) on Arty A7, ENC28J60";
+
+	chosen {
+		/* ip=dhcp: the kernel configures eth0 itself (IP_PNP), so the board answers ping with no
+		 * network tools in the rootfs */
+		bootargs = "earlycon=uart8250,mmio,0x10000000 console=ttyS0,115200 rootwait ip=dhcp";
+	};
+};
+
+&soc {
+	/* GPIO input-change interrupts (src/gpio.v IN_IE/IN_IP, PLIC source 4) for the 8 ui_in pins.
+	 * reg: IN_IE + IN_IP, then the IN word (shared with the gpi chip; mapped, not requested).
+	 * Cells: <pin type>; edge types only (the hardware latches both edges, the driver filters by level). */
+	gpio_intc: interrupt-controller@10010018 {
+		compatible = "alfadelta10010,alphaone-gpio-intc";
+		reg = <0x10010018 0x8>, <0x10010004 0x4>;
+		interrupt-controller;
+		#interrupt-cells = <2>;
+		interrupt-parent = <&plic>;
+		interrupts = <4>;
+	};
+};
+
+/* RST# on OUT bit 6, which resets low: the hog takes the chip out of reset when the gpo chip registers,
+ * before spi0 (whose cs-gpios wait for gpo) adds its devices */
+&gpo {
+	enc28j60-reset-hog {
+		gpio-hog;
+		gpios = <6 0>;
+		output-high;
+		line-name = "enc28j60-reset";
+	};
+};
+
+&spi0 {
+	/* CS# 0 = OUT bit 0. Mode 0 (the ENC28J60 has no other). BAUD 2 = 8.77 MHz: the errata want
+	 * SCK >= 8 MHz for MAC/MII access, and sw/enctest reads correctly up to BAUD 1 on the board. */
+	ethernet@0 {
+		compatible = "microchip,enc28j60";
+		reg = <0>;
+		spi-max-frequency = <8771930>;
+		interrupt-parent = <&gpio_intc>;
+		interrupts = <7 2>;	/* ui_in[7], IRQ_TYPE_EDGE_FALLING (the driver toggles EIE.INTIE, so every event is a new edge) */
+		local-mac-address = [02 a1 00 00 00 01];	/* locally administered */
+	};
+};

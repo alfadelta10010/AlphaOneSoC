@@ -1,0 +1,23 @@
+#!/bin/bash
+# The Arty + ENC28J60 kernel: a copy of the built v13 6.8-rc1 tree (README.txt) with the GPIO interrupt
+# controller (irqchip/) and kernel-enc.config (kernel.config + networking, IP autoconfig by DHCP, ENC28J60),
+# then arty-enc28j60.dtb. Pack with pack-enc.sh. Run on the sandbox (heavy: through its slot gate).
+#   ENC_KSRC       the built v13 kernel tree          (default $HOME/v13/lx/linux-6.8-rc1)
+#   ENC_WORK       work dir: lx/ (the copy), the DTB  (default $HOME/enc-work)
+#   ENC_INITRAMFS  the rootfs cpio built into Image   (default $HOME/v13/br-bin/rootfs.cpio)
+#   CROSS_COMPILE  (default riscv64-unknown-elf-), JOBS (default 3)
+set -euo pipefail
+R=$(cd "$(dirname "$0")" && pwd); TOP=$(cd "$R/../.." && pwd)
+KSRC=${ENC_KSRC:-$HOME/v13/lx/linux-6.8-rc1}; W=${ENC_WORK:-$HOME/enc-work}; L=$W/lx
+K="make -C $L ARCH=riscv CROSS_COMPILE=${CROSS_COMPILE:-riscv64-unknown-elf-}"
+mkdir -p "$W/dts"
+[ -d "$L" ] || cp -a "$KSRC" "$L"
+cp "$R/irqchip/irq-alphaone-gpio.c" "$L/drivers/irqchip/"
+grep -q ALPHAONE_GPIO_INTC "$L/drivers/irqchip/Kconfig" || patch -d "$L" -p1 < "$R/irqchip/kbuild.patch"
+cp "$R/kernel-enc.config" "$L/.config"
+"$L/scripts/config" --file "$L/.config" --set-str INITRAMFS_SOURCE "${ENC_INITRAMFS:-$HOME/v13/br-bin/rootfs.cpio}"
+$K olddefconfig
+nice -n 10 $K -j"${JOBS:-3}" Image
+cp "$TOP/docs/alphaone-4x4.dts" "$TOP/docs/devicetree-4x4.dtsi" "$R/arty-enc28j60.dts" "$W/dts/"
+dtc -I dts -O dtb -o "$W/arty-enc28j60.dtb" "$W/dts/arty-enc28j60.dts"
+ls -l "$L/arch/riscv/boot/Image" "$W/arty-enc28j60.dtb"
