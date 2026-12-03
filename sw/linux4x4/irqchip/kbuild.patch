@@ -1,0 +1,23 @@
+--- a/drivers/irqchip/Kconfig
++++ b/drivers/irqchip/Kconfig
+@@ -679,4 +679,13 @@
+ 	  chained controller, routing all interrupt source in P-Chip to
+ 	  the primary controller on C-Chip.
+ 
++config ALPHAONE_GPIO_INTC
++	bool "AlphaOneSoC GPIO input-change interrupt controller"
++	depends on OF && (RISCV || COMPILE_TEST)
++	select IRQ_DOMAIN
++	help
++	  The input-change interrupt of the AlphaOneSoC GPIO block (8 inputs,
++	  edges of either direction latched, one PLIC source), as an irqchip
++	  for devices such as an ENC28J60 on the SPI bus.
++
+ endmenu
+--- a/drivers/irqchip/Makefile
++++ b/drivers/irqchip/Makefile
+@@ -120,3 +120,4 @@
+ obj-$(CONFIG_APPLE_AIC)			+= irq-apple-aic.o
+ obj-$(CONFIG_MCHP_EIC)			+= irq-mchp-eic.o
+ obj-$(CONFIG_SUNPLUS_SP7021_INTC)	+= irq-sp7021-intc.o
++obj-$(CONFIG_ALPHAONE_GPIO_INTC)	+= irq-alphaone-gpio.o
