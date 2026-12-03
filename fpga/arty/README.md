@@ -321,3 +321,27 @@ v9, the fix at ab7828f (`$ARTY_WORK/tft/r8/`; sd.c and SD_CARD_INIT drain with 0
 | spi_mixed, sd_init, sd_cs | PASS |
 
 The SF8 gap and the sd_reboot_wb known gap above are closed on this card. A CMD24 cut while waiting for its token was not part of these runs.
+
+## ENC28J60 Ethernet (12-03; bitstream t1; the TFT and SD card removed; run dirs $ARTY_WORK/enc/ and the sandbox's enc work dir)
+
+Module: the 12-pin ENC28J60 board (5V, GND, INT, CLK, SO, WOL, SCK, SI, RST, CS, 3.3, GND), powered on its 3.3 pin, 5V open, cable to a switch with a DHCP router.
+
+| ENC28J60 | Arty | SoC |
+|---|---|---|
+| 3.3 / GND | JC 6 / JC 5 | VCC 3V3 / GND |
+| SCK | JC4 | `uo_out[3]` SCK |
+| SI | JC2 | `uo_out[1]` MOSI |
+| SO | JA2 | `ui_in[1]` MISO |
+| CS | JC1 | `uo_out[0]` (resets high) |
+| RST | JC9 | `uo_out[6]` (resets low: the chip stays in reset until OUT bit 6 is set) |
+| INT | JA10 | `ui_in[7]` (GPIO input-change interrupt, PLIC 4) |
+| CLK, WOL, 5V | open | |
+
+**sw/enctest** (bare metal, SPI mode 0): EREVID 0x06 (rev B7) and PHY ID 0083/1400 read correctly at BAUD 7, 4, 3, 2 and 1 (3.3 to 13.2 MHz); a DMA checksum's DMAIF takes INT# low, GPIO IN_IP bit 7 catches the edge, and clearing DMAIF takes INT# high. Link 0 when read 2 ms after reset (Linux sees the link come up 0.9 s after opening the device).
+
+**Linux** (sw/linux4x4: `build-enc.sh`, `pack-enc.sh`, `arty-enc28j60.dts`, the `alphaone-gpio-intc` irqchip; kernel 6.8-rc1 + networking, Image 3.0 MB, `ip=dhcp`; `scripts/board/lxrun.py`):
+* First boot: `enc28j60 spi0.0: chip not found`. No loader set SPICTL.EN (boot contract rule 3; `spi-oc-tiny` never writes it), so MOSI and SCK stayed on the GPIO OUT bits. `sw/linux/recipe/stub.S` now sets it, with every CS# high, before it jumps to the kernel.
+* Second boot: `/soc/interrupt-controller@10010018: 8 input-change interrupts on parent irq 4`; eth0 link up, half duplex (10BASE-T); `IP-Config: Got DHCP answer from 192.168.1.1, my address is 192.168.1.162`. `/proc/interrupts`: `alphaone-gpio 7 Edge enc28j60`, counting with the traffic (145, then 228 during the pings below).
+* Ping from a laptop on the same switch: 15/15 replies, then 30/30 and 30/30, all at 56 bytes, and 10/10 at 1400 bytes, so 0 % loss. The first run also shows 5 send errors ("+5 errors"); I didn't look into them. RTT 78-135 ms at 56 bytes and 109-160 ms at 1400 bytes: the SPI is polled, at 8.77 MHz.
+* eth0's RX `drop` counter climbs with background traffic (36 at the first read, 56 four reads later). I take these to be frames that no protocol handler takes, IPv6 and multicast with IPv6 off, but I have not checked that.
+* No network tools in the rootfs yet: the rootfs is the v13 busybox, which has no ifconfig, ping or udhcpc, and no buildroot output is left to rebuild it with them.
