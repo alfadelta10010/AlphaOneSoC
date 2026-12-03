@@ -344,4 +344,20 @@ Module: the 12-pin ENC28J60 board (5V, GND, INT, CLK, SO, WOL, SCK, SI, RST, CS,
 * Second boot: `/soc/interrupt-controller@10010018: 8 input-change interrupts on parent irq 4`; eth0 link up, half duplex (10BASE-T); `IP-Config: Got DHCP answer from 192.168.1.1, my address is 192.168.1.162`. `/proc/interrupts`: `alphaone-gpio 7 Edge enc28j60`, counting with the traffic (145, then 228 during the pings below).
 * Ping from a laptop on the same switch: 15/15 replies, then 30/30 and 30/30, all at 56 bytes, and 10/10 at 1400 bytes, so 0 % loss. The first run also shows 5 send errors ("+5 errors"); I didn't look into them. RTT 78-135 ms at 56 bytes and 109-160 ms at 1400 bytes: the SPI is polled, at 8.77 MHz.
 * eth0's RX `drop` counter climbs with background traffic (36 at the first read, 56 four reads later). I take these to be frames that no protocol handler takes, IPv6 and multicast with IPv6 off, but I have not checked that.
-* No network tools in the rootfs yet: the rootfs is the v13 busybox, which has no ifconfig, ping or udhcpc, and no buildroot output is left to rebuild it with them.
+* Network tools (12-03): `sw/linux/recipe/build.sh` rebuilt from scratch on the sandbox in 24 min. Its busybox now has ifconfig, ip, route, ping, udhcpc, nc, wget, httpd, nslookup, arp, netstat, traceroute and tftp, and `/etc/resolv.conf` is a link to `/proc/net/pnp`, which `ip=dhcp` fills. The rootfs is 362 KB and the Image 3.09 MB (`build-enc.sh` takes that rootfs). On the board:
+  * `ifconfig`, `ip route` and `arp` show eth0 (interrupt 7) and the default route via 192.168.1.1.
+  * `ping 192.168.1.1` 4/4; `nslookup example.com` resolves through the router; `wget http://example.com/` fetches the page.
+* Throughput, link 10 Mbit/s half duplex. Every TCP test ran between the board and the sandbox PC, wired on the same switch:
+
+  | direction | test | result |
+  |---|---|---|
+  | board to PC | `nc -l -p 5001 < 512 KiB` | 524,288 B in 35.9 s = 14.6 KB/s (117 kbit/s), steady |
+  | board to PC | busybox `httpd`, `curl` of 512 KiB | 524,288 B in 31.9 s = 16.4 KB/s (131 kbit/s); a missing file gives 404 |
+  | PC to board | 512 KiB to `nc -l -p 5000 > /tmp/rx`, sender's SO_SNDBUF 4 KB | 524,288 B, all of it in /tmp/rx, in 37.0 s = 14.2 KB/s (113 kbit/s) |
+  | internet to board | `wget` of a 138,611 B file from deb.debian.org, 3 times | 415,833 B in 28 s (1 s clock, DNS and connection setup included) = about 15 KB/s |
+
+  About 1.2 % of the wire rate. The cost is probably the polled SPI path, with a byte-level `spi-oc-tiny` transfer per byte at 8.77 MHz from a 52.63 MHz core that fetches from QSPI PSRAM, but no profile was taken.
+* Pitfalls met on the way:
+  * The laptop on the same LAN had its WiFi address set `noprefixroute`: it had no subnet route, so it sent the board's traffic through the router while the board answered it directly. The router dropped the TCP handshake's last ACK (asymmetric path); the board sat in SYN_RECV, and httpd and nc looked dead from the laptop. ICMP ping worked both ways from the laptop. Test from a host with a direct route.
+  * A background `nc` that reads the terminal (`nc -l -p 5000 > /dev/null &`) is stopped by hush's job control (SIGTTIN) as soon as it reads stdin, and the TCP window then fills. Give it stdin: `< /dev/null` or a file.
+  * `fpga/arty/scripts/board/lxcon.py` keeps one console open and types each line appended to a command file. Reopening the port pulses DTR, which resets the SoC.
