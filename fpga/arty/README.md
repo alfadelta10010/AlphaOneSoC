@@ -357,7 +357,7 @@ Module: the 12-pin ENC28J60 board (5V, GND, INT, CLK, SO, WOL, SCK, SI, RST, CS,
   | internet to board | `wget` of a 138,611 B file from deb.debian.org, 3 times | 415,833 B in 28 s (1 s clock, DNS and connection setup included) = about 15 KB/s |
 
   About 1.2 % of the wire rate. The cost is probably the polled SPI path, with a byte-level `spi-oc-tiny` transfer per byte at 8.77 MHz from a 52.63 MHz core that fetches from QSPI PSRAM, but no profile was taken.
-* **Faster (12-03, `sw/linux4x4/enc28j60-fastspi.patch`).** During a transfer the CPU was busy about 100 % of the time (`/proc/stat`), so the link was not the limit; the core runs Linux at about 1.2 M instructions/s.
+* **Faster (12-03, `sw/linux4x4/enc28j60-fastspi.patch`; its fast-cs form was superseded on 12-04 by the SPI host driver, below).** During a transfer the CPU was busy about 100 % of the time (`/proc/stat`), so the link was not the limit; the core runs Linux at about 1.2 M instructions/s.
   * A kernel profile (`CONFIG_PROFILING`, `profile=3`, `/proc/profile` read back over httpd) put about half the busy time in the SPI core: validation, statistics, delays and gpiod CS# toggles, once per message. The enc28j60 driver sends one message per register access. The SPI byte loop itself took 5 %, and TCP/IP under 5 %.
   * The patch adds a DT property, `alfadelta10010,fast-cs = <&gpo 0>`. With it, the driver's four SPI primitives drive tiny_spi and the CS# bit directly and polled, mirroring spi-oc-tiny's polled loop. The 210 ns CS# hold applies only to MAC/MII registers; ndelay's 64-bit divide costs more than the access.
   * Results with the sandbox PC on the same switch, 512 KiB of random data each way, MD5 checked on the PC: 3 rounds, then 2 more on the clean rebuild from the committed scripts.
@@ -371,6 +371,42 @@ Module: the 12-pin ENC28J60 board (5V, GND, INT, CLK, SO, WOL, SCK, SI, RST, CS,
   * Every round trip was MD5-identical.
   * TX keeps one frame in flight, with a workqueue hop and an IRQ-thread hop per frame; changing that would mean reworking the driver.
   * BAUD 1 (13.2 MHz) gave TX +3 %. The run lost its link at 108 s, but the cable turned out to be failing, so that run shows nothing about BAUD 1; the DT stays at BAUD 2.
+* **SPI host driver (12-04, `sw/linux4x4/spi/`).** `spi-alphaone` replaces `spi-oc-tiny` in `kernel-enc.config`, and the fast-cs patch above is gone: `enc28j60-fastspi.patch` now uses the driver's raw API, which shares the bus with the other SPI devices (TFT, SD card).
+  * One `transfer_one_message` per message. Mode and BAUD are written before CS# asserts, and CS# is written directly with the gpio-mmio shadow kept in step, not through gpiolib.
+  * TX bytes are not polled: a TXDATA write waits in hardware while the holding register is full, and any OUT, CONTROL or BAUD write waits until the engine is idle.
+  * Buffers move as words, one PSRAM access per 4 bytes, and MMIO in the loops is unfenced. Loops are bottom-tested and kept in small functions: the I-cache is 256 B direct-mapped, and a loop whose test lands apart from its body evicts itself.
+  * `alfadelta10010,rx-max-frequency` caps SCK for transfers that receive (BAUD 2, the silicon's read limit); writes may run up to clk / 2.
+  * Raw API (`alphaone-spi.h`): one call per access. Its short path (up to 8 bytes) is inline in the caller. It skips the mutexes when nothing else can be on the bus: one CPU, no kernel preemption, no message in progress, no bus lock. It runs with interrupts off and read-modify-writes the OUT register for CS#. Otherwise it takes the I/O mutex, and the bus lock mutex while a bus lock is held.
+  * Cost model, measured: on this core an access costs its code (cold out-of-line calls into gpio-mmio or the mutexes) and its PSRAM loads more than its bytes on the wire. A first raw API that called out per access was slower than the fast-cs patch (read_op 265 us). Also, gpio-mmio's `bgpio_bits` follows `ngpios` (8), not the 32-bit register.
+  * spidev, `sw/linux4x4/spibench` on a spare CS# 1 (`arty-enc28j60-spibench.dts`, nothing fitted). Messages are 4 KB, and spidev's own copy is included:
+
+    | | spi-oc-tiny | spi-alphaone |
+    |---|---|---|
+    | TX, 26.3 MHz | 132 KB/s | 636 KB/s (4.8x) |
+    | TX, 13.2 MHz | 137 KB/s | 632 KB/s (4.6x) |
+    | TX, 8.77 MHz | 106 KB/s | 525 KB/s (4.9x) |
+    | RX (spi-oc-tiny at 26.3 MHz, spi-alphaone capped at 8.77) | 139 KB/s | 478 KB/s (3.4x) |
+    | full duplex | 115 KB/s | 360 KB/s (3.1x) |
+    | 2-byte message | 3195 us | 2058 us |
+
+  * ENC28J60 per access: a scratch timing loop in the driver, 20000 register accesses and 200 buffer accesses of each kind, 25 s after boot:
+
+    | | fast-cs patch | raw API |
+    |---|---|---|
+    | register read | 116 us | 78 us |
+    | register write | 105 us | 59 us |
+    | buffer read, 1500 B | 2920 us | 2146 us |
+    | buffer write, 1500 B | 3493 us | 1708 us |
+
+  * ENC28J60 network, same setup as above, 3 rounds each, MD5-identical:
+
+    | | stock driver, SPI core | fast-cs patch | raw API |
+    |---|---|---|---|
+    | PC to board | 14.2 KB/s (spi-oc-tiny), 28-30 KB/s (spi-alphaone) | 56.3-57.1 KB/s | 57.8-60.8 KB/s |
+    | board to PC | 14.3 KB/s (spi-oc-tiny), 21-23 KB/s (spi-alphaone) | 30.6 KB/s | 32.3-32.6 KB/s |
+
+    The fast-cs and raw API columns were measured the same day.
+  * Bus sharing: a spibench loop (full duplex 4 KB and 2-byte messages) ran on CS# 1 while the ENC28J60 moved 512 KiB each way. The transfer was MD5-identical at 40.7 / 23.2 KB/s with the CPU shared, and all 77 spibench runs completed without an error.
 * **Cabling (12-03).** The link dropped twice during transfers, and its LEDs went dark on the module and the switch. A reboot did not bring it back, and neither did the old SPI-core kernel, a chip power cycle or `ifconfig down/up`. A bare-metal PHY watch (PHCON1 0000, so not powered down and not in loopback; PHSTAT2 LSTAT 0 for 30 s) showed nothing reaching the PHY. A different cable brought the link up within 1 s. The first cable is a wall run to switch port 1, and either the run or the port is marginal; the second cable was faulty. The board is now on a third cable, on port 2.
 * Pitfalls met on the way:
   * The laptop on the same LAN had its WiFi address set `noprefixroute`: it had no subnet route, so it sent the board's traffic through the router while the board answered it directly. The router dropped the TCP handshake's last ACK (asymmetric path); the board sat in SYN_RECV, and httpd and nc looked dead from the laptop. ICMP ping worked both ways from the laptop. Test from a host with a direct route.
