@@ -1,0 +1,184 @@
+--- a/drivers/net/ethernet/microchip/enc28j60.c
++++ b/drivers/net/ethernet/microchip/enc28j60.c
+@@ -24,6 +24,9 @@
+ #include <linux/skbuff.h>
+ #include <linux/delay.h>
+ #include <linux/spi/spi.h>
++#include <linux/io.h>
++#include <linux/of.h>
++#include <linux/of_address.h>
+ 
+ #include "enc28j60_hw.h"
+ 
+@@ -69,8 +72,102 @@
+ 	int rxfilter;
+ 	u32 msg_enable;
+ 	u8 spi_transfer_buf[SPI_TRANSFER_BUF_LEN];
++	/* fast SPI (alfadelta10010,fast-cs): polled tiny_spi registers and a CS# bit of a GPIO OUT word */
++	void __iomem *fspi;
++	void __iomem *fout;
++	u32 fcs;
++	u32 fbaud;
++	u32 fmode;
+ };
+ 
++/*
++ * Fast SPI path (AlphaOneSoC: an opencores tiny_spi rtlsvn2 with a GPIO CS#). The
++ * SPI core costs thousands of instructions per message (validation, statistics,
++ * delays, gpiod CS), and this driver sends one message per register access. With
++ * "alfadelta10010,fast-cs = <&gpio-out-chip bit>" on the device node, the four
++ * primitives below drive the parent controller's registers directly and polled,
++ * as the polled loop of spi-oc-tiny does. Assumptions: this device is the only one
++ * on the bus, and nothing else writes that GPIO word at run time (its driver would
++ * write back a stale CS# bit). Register accesses stay serialised by priv->lock.
++ */
++#define FSPI_RXDATA	0
++#define FSPI_TXDATA	4
++#define FSPI_STATUS	8
++#define FSPI_CONTROL	12
++#define FSPI_BAUD	16
++#define FSPI_TXE	0x1
++#define FSPI_TXR	0x2
++
++static void fspi_begin(struct enc28j60_net *priv)
++{
++	writel(priv->fbaud, priv->fspi + FSPI_BAUD);
++	writel(priv->fmode, priv->fspi + FSPI_CONTROL);
++	writel(readl(priv->fout) & ~priv->fcs, priv->fout);
++}
++
++/* mac: a MAC or MII register (SPRD_MASK), whose access needs 210 ns of CS# hold; the ETH
++ * registers and the buffer need 10 ns. ndelay() only where needed: its 64-bit divide
++ * costs more than the access on this core. */
++static void fspi_end(struct enc28j60_net *priv, bool mac)
++{
++	if (mac)
++		ndelay(250);
++	writel(readl(priv->fout) | priv->fcs, priv->fout);
++}
++
++static void fspi_xfer(struct enc28j60_net *priv, const u8 *tx, u8 *rx, int len)
++{
++	void __iomem *b = priv->fspi;
++	int i;
++
++	if (len <= 0)
++		return;
++	writel(tx ? tx[0] : 0, b + FSPI_TXDATA);
++	for (i = 1; i < len; i++) {
++		writel(tx ? tx[i] : 0, b + FSPI_TXDATA);
++		if (rx || i != len - 1)
++			while (!(readl(b + FSPI_STATUS) & FSPI_TXR))
++				;
++		if (rx)
++			rx[i - 1] = readl(b + FSPI_TXDATA);
++	}
++	while (!(readl(b + FSPI_STATUS) & FSPI_TXE))
++		;
++	if (rx)
++		rx[len - 1] = readl(b + FSPI_RXDATA);
++}
++
++static void enc28j60_fastspi_init(struct enc28j60_net *priv)
++{
++	struct device_node *np = priv->spi->dev.of_node, *ctl;
++	struct of_phandle_args args;
++	u32 freq = 0, hz = priv->spi->max_speed_hz;
++
++	if (!np || of_parse_phandle_with_fixed_args(np, "alfadelta10010,fast-cs", 1, 0, &args))
++		return;
++	ctl = of_get_parent(np);
++	if (ctl && !of_property_read_u32(ctl, "clock-frequency", &freq) && freq && hz && args.args[0] < 32) {
++		priv->fspi = of_iomap(ctl, 0);
++		priv->fout = of_iomap(args.np, 0);
++	}
++	of_node_put(ctl);
++	of_node_put(args.np);
++	if (!priv->fspi || !priv->fout) {
++		if (priv->fspi)
++			iounmap(priv->fspi);
++		if (priv->fout)
++			iounmap(priv->fout);
++		priv->fspi = NULL;
++		priv->fout = NULL;
++		dev_warn(&priv->spi->dev, "fast SPI not usable, using the SPI core\n");
++		return;
++	}
++	priv->fcs = BIT(args.args[0]);
++	priv->fbaud = DIV_ROUND_UP(freq, hz * 2) - 1;	/* tiny_spi: SCK = clk / (2 (BAUD + 1)) */
++	priv->fmode = priv->spi->mode & SPI_MODE_X_MASK;
++	dev_info(&priv->spi->dev, "fast SPI: CS# bit %u, BAUD %u, mode %u\n", args.args[0], priv->fbaud, priv->fmode);
++}
++
+ /* use ethtool to change the level for any given device */
+ static struct {
+ 	u32 msg_enable;
+@@ -97,6 +194,15 @@
+ 	struct spi_message msg;
+ 	int ret;
+ 
++	if (priv->fspi) {
++		u8 op = ENC28J60_READ_BUF_MEM;
++
++		fspi_begin(priv);
++		fspi_xfer(priv, &op, NULL, 1);
++		fspi_xfer(priv, NULL, data, len);
++		fspi_end(priv, false);
++		return 0;
++	}
+ 	tx_buf[0] = ENC28J60_READ_BUF_MEM;
+ 
+ 	spi_message_init(&msg);
+@@ -125,7 +231,15 @@
+ 
+ 	if (len > SPI_TRANSFER_BUF_LEN - 1 || len <= 0)
+ 		ret = -EINVAL;
+-	else {
++	else if (priv->fspi) {
++		u8 op = ENC28J60_WRITE_BUF_MEM;
++
++		fspi_begin(priv);
++		fspi_xfer(priv, &op, NULL, 1);
++		fspi_xfer(priv, data, NULL, len);
++		fspi_end(priv, false);
++		ret = 0;
++	} else {
+ 		priv->spi_transfer_buf[0] = ENC28J60_WRITE_BUF_MEM;
+ 		memcpy(&priv->spi_transfer_buf[1], data, len);
+ 		ret = spi_write(priv->spi, priv->spi_transfer_buf, len + 1);
+@@ -153,6 +267,14 @@
+ 		slen++;
+ 
+ 	tx_buf[0] = op | (addr & ADDR_MASK);
++	if (priv->fspi) {
++		u8 t[4] = { tx_buf[0], 0, 0, 0 }, r[4];
++
++		fspi_begin(priv);
++		fspi_xfer(priv, t, r, slen + 1);
++		fspi_end(priv, addr & SPRD_MASK);
++		return r[slen];
++	}
+ 	ret = spi_write_then_read(priv->spi, tx_buf, 1, rx_buf, slen);
+ 	if (ret)
+ 		dev_printk(KERN_DEBUG, dev, "%s() failed: ret = %d\n",
+@@ -173,6 +295,12 @@
+ 
+ 	priv->spi_transfer_buf[0] = op | (addr & ADDR_MASK);
+ 	priv->spi_transfer_buf[1] = val;
++	if (priv->fspi) {
++		fspi_begin(priv);
++		fspi_xfer(priv, priv->spi_transfer_buf, NULL, 2);
++		fspi_end(priv, addr & SPRD_MASK);
++		return 0;
++	}
+ 	ret = spi_write(priv->spi, priv->spi_transfer_buf, 2);
+ 	if (ret && netif_msg_drv(priv))
+ 		dev_printk(KERN_DEBUG, dev, "%s() failed: ret = %d\n",
+@@ -1546,6 +1674,7 @@
+ 	INIT_WORK(&priv->restart_work, enc28j60_restart_work_handler);
+ 	spi_set_drvdata(spi, priv);	/* spi to priv reference */
+ 	SET_NETDEV_DEV(dev, &spi->dev);
++	enc28j60_fastspi_init(priv);
+ 
+ 	if (!enc28j60_chipset_init(dev)) {
+ 		if (netif_msg_probe(priv))

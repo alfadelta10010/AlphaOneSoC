@@ -54,6 +54,10 @@
 		spi-max-frequency = <8771930>;
 		interrupt-parent = <&gpio_intc>;
 		interrupts = <7 2>;	/* ui_in[7], IRQ_TYPE_EDGE_FALLING (the driver toggles EIE.INTIE, so every event is a new edge) */
+		/* enc28j60-fastspi.patch: the driver drives tiny_spi and CS# (gpo bit 0) directly, polled, instead of
+		 * one SPI-core message per register access (2.2x TX, 3.9x RX). Needs this to be the only device on
+		 * spi0 and no other run-time writer of the gpo word. */
+		alfadelta10010,fast-cs = <&gpo 0>;
 		local-mac-address = [02 a1 00 00 00 01];	/* locally administered */
 	};
 };

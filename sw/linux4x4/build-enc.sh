@@ -1,6 +1,6 @@
 #!/bin/bash
 # The Arty + ENC28J60 kernel: a copy of the built v13 6.8-rc1 tree (README.txt) with the GPIO interrupt
-# controller (irqchip/) and kernel-enc.config (kernel.config + networking, IP autoconfig by DHCP, ENC28J60),
+# controller (irqchip/), the ENC28J60 fast-SPI patch and kernel-enc.config (kernel.config + networking, IP autoconfig by DHCP, ENC28J60),
 # then arty-enc28j60.dtb. Pack with pack-enc.sh. Run on the sandbox (heavy: through its slot gate).
 #   ENC_KSRC       the built v13 kernel tree          (default $HOME/v13/lx/linux-6.8-rc1)
 #   ENC_WORK       work dir: lx/ (the copy), the DTB  (default $HOME/enc-work)
@@ -14,6 +14,7 @@ mkdir -p "$W/dts"
 [ -d "$L" ] || cp -a "$KSRC" "$L"
 cp "$R/irqchip/irq-alphaone-gpio.c" "$L/drivers/irqchip/"
 grep -q ALPHAONE_GPIO_INTC "$L/drivers/irqchip/Kconfig" || patch -d "$L" -p1 < "$R/irqchip/kbuild.patch"
+grep -q "alfadelta10010,fast-cs" "$L/drivers/net/ethernet/microchip/enc28j60.c" || patch -d "$L" -p1 < "$R/enc28j60-fastspi.patch"
 cp "$R/kernel-enc.config" "$L/.config"
 "$L/scripts/config" --file "$L/.config" --set-str INITRAMFS_SOURCE "${ENC_INITRAMFS:-${LINUX_WORK:-$HOME/linux-work}/deliver/rootfs.cpio}"
 $K olddefconfig
