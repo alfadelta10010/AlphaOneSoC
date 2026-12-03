@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: GPL-2.0-only OR MIT
+/* arty-enc28j60.dts plus a spare device on CS# 1 (OUT bit 5, the SD card's CS#, nothing fitted) for
+ * spibench (spibench/): bind it to spidev at run time (driver_override, see spibench.c). Up to
+ * clk / 2 = 26.3 MHz; receives stay capped by the controller's rx-max-frequency. */
+
+/include/ "arty-enc28j60.dts"
+
+&spi0 {
+	/delete-node/ mmc@1;
+	bench@1 {
+		compatible = "alfadelta10010,spi-bench";
+		reg = <1>;
+		spi-max-frequency = <26315790>;
+	};
+};
