@@ -291,6 +291,10 @@ run-ddr-all:
 # The SD driver's paths against a card with injected faults (tb/sd_spi_model.v +SD_*, tb_sw +SD_ABSENT):
 # make run-sdtest-all runs the variants listed in SDTESTS as name:plusargs (a comma separates two); each checks
 # sdtest/expect-<name>.txt.
+# Board only (no bench model, no run- target in check): the ENC28J60 wiring check, fpga/arty/README.md.
+enctest_SRC := enctest/enctest.c
+$(eval $(call PAYLOAD,enctest))
+
 sdtest_SRC    := sdtest/sdtest.c common/sd.c
 sdtest_EXPECT := sdtest/expect-sdhc.txt
 sdtest_RUNDEP := $(BUILD)/fatfs/disk-fat12.hex
