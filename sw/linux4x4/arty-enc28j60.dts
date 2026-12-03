@@ -6,7 +6,7 @@
  * Build next to docs/alphaone-4x4.dts and docs/devicetree-4x4.dtsi:
  *   dtc -I dts -O dtb -o arty-enc28j60.dtb arty-enc28j60.dts
  * The kernel needs CONFIG_ALPHAONE_GPIO_INTC (sw/linux4x4/irqchip), CONFIG_ENC28J60 and, for ip=dhcp,
- * CONFIG_IP_PNP_DHCP. */
+ * CONFIG_IP_PNP_DHCP; CONFIG_SPI_ALPHAONE (sw/linux4x4/spi) for the fast SPI host, else spi-oc-tiny. */
 
 /include/ "alphaone-4x4.dts"
 
@@ -46,6 +46,13 @@
 };
 
 &spi0 {
+	/* spi-alphaone (sw/linux4x4/spi): polled, word-wide loops, a low per-message cost, and a raw API
+	 * that enc28j60-fastspi.patch uses for its register accesses; spi-oc-tiny still binds through
+	 * the fallback when the kernel lacks it. Receives are capped at BAUD 2 (8.77 MHz), the fastest
+	 * the silicon reads reliably; writes may run up to clk / 2. */
+	compatible = "alfadelta10010,alphaone-spi", "opencores,tiny-spi-rtlsvn2";
+	alfadelta10010,rx-max-frequency = <8771930>;
+
 	/* CS# 0 = OUT bit 0. Mode 0 (the ENC28J60 has no other). BAUD 2 = 8.77 MHz: the errata want
 	 * SCK >= 8 MHz for MAC/MII access, and sw/enctest reads correctly up to BAUD 1 on the board. */
 	ethernet@0 {
@@ -54,10 +61,6 @@
 		spi-max-frequency = <8771930>;
 		interrupt-parent = <&gpio_intc>;
 		interrupts = <7 2>;	/* ui_in[7], IRQ_TYPE_EDGE_FALLING (the driver toggles EIE.INTIE, so every event is a new edge) */
-		/* enc28j60-fastspi.patch: the driver drives tiny_spi and CS# (gpo bit 0) directly, polled, instead of
-		 * one SPI-core message per register access (2.2x TX, 3.9x RX). Needs this to be the only device on
-		 * spi0 and no other run-time writer of the gpo word. */
-		alfadelta10010,fast-cs = <&gpo 0>;
 		local-mac-address = [02 a1 00 00 00 01];	/* locally administered */
 	};
 };

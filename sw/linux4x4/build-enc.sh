@@ -1,7 +1,7 @@
 #!/bin/bash
 # The Arty + ENC28J60 kernel: a copy of the built v13 6.8-rc1 tree (README.txt) with the GPIO interrupt
-# controller (irqchip/), the ENC28J60 fast-SPI patch and kernel-enc.config (kernel.config + networking, IP autoconfig by DHCP, ENC28J60),
-# then arty-enc28j60.dtb. Pack with pack-enc.sh. Run on the sandbox (heavy: through its slot gate).
+# controller (irqchip/), the SPI host driver (spi/: spi-alphaone.c and its raw API header), the ENC28J60 fast-SPI patch (on that raw API) and kernel-enc.config (kernel.config + networking, IP autoconfig by DHCP, ENC28J60),
+# then arty-enc28j60.dtb (and -spibench.dtb). Pack with pack-enc.sh. Run on the sandbox (heavy: through its slot gate).
 #   ENC_KSRC       the built v13 kernel tree          (default $HOME/v13/lx/linux-6.8-rc1)
 #   ENC_WORK       work dir: lx/ (the copy), the DTB  (default $HOME/enc-work)
 #   ENC_INITRAMFS  the rootfs cpio built into Image   (default: sw/linux/recipe/build.sh's, $LINUX_WORK/deliver/rootfs.cpio)
@@ -14,11 +14,14 @@ mkdir -p "$W/dts"
 [ -d "$L" ] || cp -a "$KSRC" "$L"
 cp "$R/irqchip/irq-alphaone-gpio.c" "$L/drivers/irqchip/"
 grep -q ALPHAONE_GPIO_INTC "$L/drivers/irqchip/Kconfig" || patch -d "$L" -p1 < "$R/irqchip/kbuild.patch"
-grep -q "alfadelta10010,fast-cs" "$L/drivers/net/ethernet/microchip/enc28j60.c" || patch -d "$L" -p1 < "$R/enc28j60-fastspi.patch"
+cp "$R/spi/spi-alphaone.c" "$L/drivers/spi/"; cp "$R/spi/alphaone-spi.h" "$L/include/linux/spi/"
+grep -q SPI_ALPHAONE "$L/drivers/spi/Kconfig" || patch -d "$L" -p1 < "$R/spi/kbuild.patch"
+cp "$KSRC/drivers/net/ethernet/microchip/enc28j60.c" "$L/drivers/net/ethernet/microchip/"	# pristine, then the patch
+patch -d "$L" -p1 < "$R/enc28j60-fastspi.patch"
 cp "$R/kernel-enc.config" "$L/.config"
 "$L/scripts/config" --file "$L/.config" --set-str INITRAMFS_SOURCE "${ENC_INITRAMFS:-${LINUX_WORK:-$HOME/linux-work}/deliver/rootfs.cpio}"
 $K olddefconfig
 nice -n 10 $K -j"${JOBS:-3}" Image
-cp "$TOP/docs/alphaone-4x4.dts" "$TOP/docs/devicetree-4x4.dtsi" "$R/arty-enc28j60.dts" "$W/dts/"
-dtc -I dts -O dtb -o "$W/arty-enc28j60.dtb" "$W/dts/arty-enc28j60.dts"
-ls -l "$L/arch/riscv/boot/Image" "$W/arty-enc28j60.dtb"
+cp "$TOP/docs/alphaone-4x4.dts" "$TOP/docs/devicetree-4x4.dtsi" "$R"/arty-enc28j60*.dts "$W/dts/"
+for d in arty-enc28j60 arty-enc28j60-spibench; do dtc -I dts -O dtb -o "$W/$d.dtb" "$W/dts/$d.dts"; done
+ls -l "$L/arch/riscv/boot/Image" "$W"/arty-enc28j60*.dtb
