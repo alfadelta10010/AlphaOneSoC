@@ -15,3 +15,18 @@ dw_wdt 10020100.watchdog (PLIC source 9), pwm-sifive 10030000.pwm, syscon-powero
 /proc/tty/driver/serial: tx:601 rx:42, no oe/fe/brk counters shown (the kernel prints only nonzero ones).
 dmesg grep err|fail|warn: only "spi_oc_tiny: error -ENXIO: IRQ index 0 not found" (the DT omits the SPI IRQ on purpose).
 /proc/interrupts: clint-timer, ttyS0 (PLIC 1), watchdog (PLIC 9) registered; timer and UART counts rise.
+
+Rerun 12-03 (sandbox ~/regr/simrerun): the shipped Linux pins run (~/regr/glfr4x4/linux: bench-pins of the shipped
+tree, the v13 kernel and rootfs, the 52.6 MHz bench DT, LINE_LOG) with the current boot stubs. Packing with the v13
+stub reproduces the shipped flash.hex exactly (md5 8745221e), so each run below differs from it only as named.
+                     SW-RESULT  clocks          console vs shipped (46 kernel lines)       line-end clocks (84)
+shipped (v13 stub)   PASS       1,642,168,800
+main's stub          PASS       1,642,168,898   identical, every timestamp too              78 shifted (+98 at the end)
+  (+ mcounteren)
+branch stub          PASS       1,642,169,003   identical, every timestamp too              78 shifted (+203 at the end)
+  (+ SPICTL.EN)
+branch stub + the    PASS       1,709,461,003   same session; image size, build stamp and   all 84 differ
+  network rootfs                                 memory line differ; Run /init 13.919 s
+                                                 (was 13.452 s: a bigger initramfs to unpack)
+A board console compared by text with the shipped reference stays identical with the new stub; a comparison by
+clock count needs the rerun's lines.txt.

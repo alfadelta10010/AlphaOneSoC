@@ -357,6 +357,21 @@ Module: the 12-pin ENC28J60 board (5V, GND, INT, CLK, SO, WOL, SCK, SI, RST, CS,
   | internet to board | `wget` of a 138,611 B file from deb.debian.org, 3 times | 415,833 B in 28 s (1 s clock, DNS and connection setup included) = about 15 KB/s |
 
   About 1.2 % of the wire rate. The cost is probably the polled SPI path, with a byte-level `spi-oc-tiny` transfer per byte at 8.77 MHz from a 52.63 MHz core that fetches from QSPI PSRAM, but no profile was taken.
+* **Faster (12-03, `sw/linux4x4/enc28j60-fastspi.patch`).** During a transfer the CPU was busy about 100 % of the time (`/proc/stat`), so the link was not the limit; the core runs Linux at about 1.2 M instructions/s.
+  * A kernel profile (`CONFIG_PROFILING`, `profile=3`, `/proc/profile` read back over httpd) put about half the busy time in the SPI core: validation, statistics, delays and gpiod CS# toggles, once per message. The enc28j60 driver sends one message per register access. The SPI byte loop itself took 5 %, and TCP/IP under 5 %.
+  * The patch adds a DT property, `alfadelta10010,fast-cs = <&gpo 0>`. With it, the driver's four SPI primitives drive tiny_spi and the CS# bit directly and polled, mirroring spi-oc-tiny's polled loop. The 210 ns CS# hold applies only to MAC/MII registers; ndelay's 64-bit divide costs more than the access.
+  * Results with the sandbox PC on the same switch, 512 KiB of random data each way, MD5 checked on the PC: 3 rounds, then 2 more on the clean rebuild from the committed scripts.
+
+    | | before | fast SPI |
+    |---|---|---|
+    | PC to board | 14.2 KB/s | 55.5-55.8 KB/s (3.9x) |
+    | board to PC | 14.3 KB/s | 30.9-31.1 KB/s (2.2x) |
+    | ping from the laptop | 78-135 ms | 25-84 ms, 36 ms average |
+
+  * Every round trip was MD5-identical.
+  * TX keeps one frame in flight, with a workqueue hop and an IRQ-thread hop per frame; changing that would mean reworking the driver.
+  * BAUD 1 (13.2 MHz) gave TX +3 %. The run lost its link at 108 s, but the cable turned out to be failing, so that run shows nothing about BAUD 1; the DT stays at BAUD 2.
+* **Cabling (12-03).** The link dropped twice during transfers, and its LEDs went dark on the module and the switch. A reboot did not bring it back, and neither did the old SPI-core kernel, a chip power cycle or `ifconfig down/up`. A bare-metal PHY watch (PHCON1 0000, so not powered down and not in loopback; PHSTAT2 LSTAT 0 for 30 s) showed nothing reaching the PHY. A different cable brought the link up within 1 s. The first cable is a wall run to switch port 1, and either the run or the port is marginal; the second cable was faulty. The board is now on a third cable, on port 2.
 * Pitfalls met on the way:
   * The laptop on the same LAN had its WiFi address set `noprefixroute`: it had no subnet route, so it sent the board's traffic through the router while the board answered it directly. The router dropped the TCP handshake's last ACK (asymmetric path); the board sat in SYN_RECV, and httpd and nc looked dead from the laptop. ICMP ping worked both ways from the laptop. Test from a host with a direct route.
   * A background `nc` that reads the terminal (`nc -l -p 5000 > /dev/null &`) is stopped by hush's job control (SIGTTIN) as soon as it reads stdin, and the TCP window then fills. Give it stdin: `< /dev/null` or a file.
