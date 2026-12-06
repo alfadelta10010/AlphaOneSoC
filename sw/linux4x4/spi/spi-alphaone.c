@@ -17,7 +17,8 @@
  *  - a raw API (linux/spi/alphaone-spi.h) for drivers that do many tiny messages (ENC28J60
  *    register accesses): one call per access, which skips the core's ~0.6 ms per message yet
  *    shares the bus safely with SPI-core users (messages in progress, bus locks); its short path
- *    is inline in the header, the rest here;
+ *    is inline in the header, the rest here; alphaone_spi_raw_held() moves bytes for a device
+ *    inside its own bus lock with CS# left asserted (mmc_spi's data stage);
  *  - CS# on a gpio-mmio chip is written here, keeping that chip's shadow (bgpio_data) right, not
  *    through its ->set: the call out to cold code cost more than the access.
  * SPICTL.EN (GPIO +0x0C, outside this block) must be set by the loader, as for spi-oc-tiny.
@@ -153,28 +154,28 @@ static noinline void aspi_xfer16(void __iomem *b, const u16 *tx, u16 *rx, unsign
 	}
 }
 
-/* RX only, sending zeros. n >= 1. */
-static noinline void aspi_rx(void __iomem *b, u8 *p, unsigned int n)
+/* RX only, sending fill (zeros for the SPI core, 0xff for an SD card). n >= 1. */
+static noinline void aspi_rx(void __iomem *b, u8 *p, unsigned int n, u32 fill)
 {
 	u8 *last = p + n - 1;		/* its byte comes from RXDATA after the loop */
 
-	__raw_writel(0, b + ASPI_TXDATA);
+	__raw_writel(fill, b + ASPI_TXDATA);
 	while (p < last && ((unsigned long)p & 3))
-		*p++ = aspi_step(b, 0);
+		*p++ = aspi_step(b, fill);
 	if (last - p >= 4) {
 		do {
-			u32 v = aspi_step(b, 0);
+			u32 v = aspi_step(b, fill);
 
-			v |= aspi_step(b, 0) << 8;
-			v |= aspi_step(b, 0) << 16;
-			v |= aspi_step(b, 0) << 24;
+			v |= aspi_step(b, fill) << 8;
+			v |= aspi_step(b, fill) << 16;
+			v |= aspi_step(b, fill) << 24;
 			*(u32 *)p = v;
 			p += 4;
 		} while (last - p >= 4);
 	}
 	if (p < last) {
 		do
-			*p++ = aspi_step(b, 0);
+			*p++ = aspi_step(b, fill);
 		while (p < last);
 	}
 	aspi_wait_idle(b);
@@ -295,7 +296,7 @@ static int aspi_transfer_one_message(struct spi_controller *ctlr, struct spi_mes
 			if (t->rx_buf && t->tx_buf)
 				aspi_txrx(b, t->tx_buf, t->rx_buf, t->len);
 			else if (t->rx_buf)
-				aspi_rx(b, t->rx_buf, t->len);
+				aspi_rx(b, t->rx_buf, t->len, 0);
 			else
 				aspi_tx(b, t->tx_buf, t->len);
 		}
@@ -411,7 +412,7 @@ static noinline void aspi_raw_full(struct spi_device *spi, struct aspi *hw, stru
 		if (rx && tx)
 			aspi_txrx(b, tx, rx, len);
 		else if (rx)
-			aspi_rx(b, rx, len);
+			aspi_rx(b, rx, len, 0);
 		else
 			aspi_tx(b, tx, len);
 	}
@@ -445,6 +446,41 @@ void alphaone_spi_raw_op_locked(struct spi_device *spi, const void *cmd, unsigne
 	mutex_unlock(&ctlr->bus_lock_mutex);
 }
 EXPORT_SYMBOL_GPL(alphaone_spi_raw_op_locked);
+
+/* The raw API inside a device's own bus lock (spi_bus_lock()), with its CS# left asserted by its
+ * last message (cs_change on that message's last transfer), as mmc_spi's data stage runs: len
+ * bytes moved with CS# untouched, then deasserted if release. tx NULL sends fill (an SD card wants
+ * 0xff). Under the I/O mutex; the bus lock keeps every other device off the bus meanwhile (the
+ * short path checks it, the locked path waits for it). */
+void alphaone_spi_raw_held(struct spi_device *spi, const void *tx, void *rx, unsigned int len,
+			   u8 fill, bool release)
+{
+	struct spi_controller *ctlr = spi->controller;
+	struct aspi *hw = spi_controller_get_devdata(ctlr);
+	struct aspi_cs *cs = spi_get_ctldata(spi);
+	void __iomem *b = hw->base;
+
+	mutex_lock(&ctlr->io_mutex);
+	__raw_writel(cs->q.mode, b + ASPI_CONTROL);
+	__raw_writel(rx ? cs->q.rxbaud : cs->q.baud, b + ASPI_BAUD);
+	if (len) {
+		if (rx && tx)
+			aspi_txrx(b, tx, rx, len);
+		else if (rx)
+			aspi_rx(b, rx, len, fill);
+		else if (tx)
+			aspi_tx(b, tx, len);
+		else
+			while (len--)
+				__raw_writel(fill, b + ASPI_TXDATA);
+	}
+	if (release)
+		aspi_deselect(hw, spi, cs);
+	else
+		aspi_wait_idle(b);	/* as a message that keeps CS#: done when its last byte has left */
+	mutex_unlock(&ctlr->io_mutex);
+}
+EXPORT_SYMBOL_GPL(alphaone_spi_raw_held);
 
 static void aspi_cleanup(struct spi_device *spi)
 {

@@ -12,6 +12,10 @@
  * 256 B I-cache, data in PSRAM at ~40 clocks an access) the code and loads around an access cost
  * more than its bytes on the wire. The rest is alphaone_spi_raw_op_locked(), under the
  * controller's locks.
+ *
+ * alphaone_spi_raw_held() is for a device that holds the bus lock (spi_bus_lock()) and left its
+ * CS# asserted with its last message (cs_change on the last transfer): bytes moved with CS#
+ * untouched (tx NULL sends fill), then CS# deasserted if release. mmc_spi's data stage uses it.
  */
 #ifndef __LINUX_SPI_ALPHAONE_SPI_H
 #define __LINUX_SPI_ALPHAONE_SPI_H
@@ -74,6 +78,8 @@ static __always_inline void alphaone_spi_hold(void __iomem *b, u32 cpns_q16, uns
 bool alphaone_spi_raw_ok(struct spi_device *spi);
 void alphaone_spi_raw_op_locked(struct spi_device *spi, const void *cmd, unsigned int ncmd,
 				const void *tx, void *rx, unsigned int len, unsigned int hold_ns);
+void alphaone_spi_raw_held(struct spi_device *spi, const void *tx, void *rx, unsigned int len,
+			   u8 fill, bool release);
 
 static __always_inline void alphaone_spi_raw_op(struct spi_device *spi, const void *cmd,
 						unsigned int ncmd, const void *tx, void *rx,
@@ -130,6 +136,8 @@ static inline bool alphaone_spi_raw_ok(struct spi_device *spi) { return false; }
 static inline void alphaone_spi_raw_op(struct spi_device *spi, const void *cmd, unsigned int ncmd,
 				       const void *tx, void *rx, unsigned int len,
 				       unsigned int hold_ns) { }
+static inline void alphaone_spi_raw_held(struct spi_device *spi, const void *tx, void *rx,
+					 unsigned int len, u8 fill, bool release) { }
 #endif
 
 #endif
