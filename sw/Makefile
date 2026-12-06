@@ -295,6 +295,10 @@ run-ddr-all:
 enctest_SRC := enctest/enctest.c
 $(eval $(call PAYLOAD,enctest))
 
+# Board only: the shared-bus check (ENC28J60 + SD card + ST7735S TFT on one bus), fpga/arty/README.md.
+bustest_SRC := bustest/bustest.c common/sd.c
+$(eval $(call PAYLOAD,bustest))
+
 sdtest_SRC    := sdtest/sdtest.c common/sd.c
 sdtest_EXPECT := sdtest/expect-sdhc.txt
 sdtest_RUNDEP := $(BUILD)/fatfs/disk-fat12.hex
