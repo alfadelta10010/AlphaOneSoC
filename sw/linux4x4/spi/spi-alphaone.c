@@ -10,6 +10,8 @@
  *  - TX-only bytes are not polled: a TXDATA write waits in hardware while the holding register is
  *    full, and any other write (CS# in OUT, CONTROL, BAUD) waits until the engine is idle;
  *  - buffers move as words (one PSRAM access per 4 bytes), MMIO in the loops is unfenced;
+ *  - bits_per_word 16 as well as 8: 16-bit words go out high byte first, swapped inside the TX
+ *    loop, so a panel driver sends its native-endian RGB565 frame as it is;
  *  - "alfadelta10010,rx-max-frequency" caps SCK for transfers that receive: the silicon reads
  *    reliably only up to BAUD 2, writes can go faster;
  *  - a raw API (linux/spi/alphaone-spi.h) for drivers that do many tiny messages (ENC28J60
@@ -93,6 +95,62 @@ static noinline void aspi_tx(void __iomem *b, const u8 *p, unsigned int n)
 	}
 	for (p = (const u8 *)w; n; n--)
 		__raw_writel(*p++, d);
+}
+
+/* 16-bit words, TX only (bits_per_word 16): each native-endian u16 goes out high byte first, as
+ * MIPI DBI panels take RGB565, so a frame buffer needs no byte-swapped copy. n bytes, even; p
+ * 2-byte aligned (NULL: zeros). */
+static noinline void aspi_tx16(void __iomem *b, const u16 *p, unsigned int n)
+{
+	void __iomem *d = b + ASPI_TXDATA;
+	const u32 *w;
+
+	if (!p) {
+		while (n--)
+			__raw_writel(0, d);
+		return;
+	}
+	if (n >= 2 && ((unsigned long)p & 2)) {
+		u32 v = *p++;
+
+		__raw_writel(v >> 8, d);
+		__raw_writel(v, d);
+		n -= 2;
+	}
+	w = (const u32 *)p;
+	if (n >= 4) {
+		do {
+			u32 v = *w++;
+
+			__raw_writel(v >> 8, d);
+			__raw_writel(v, d);
+			__raw_writel(v >> 24, d);
+			__raw_writel(v >> 16, d);
+			n -= 4;
+		} while (n >= 4);
+	}
+	if (n >= 2) {
+		u32 v = *(const u16 *)w;
+
+		__raw_writel(v >> 8, d);
+		__raw_writel(v, d);
+	}
+}
+
+/* 16-bit words that receive (rare): a word at a time, high byte first, unpipelined */
+static noinline void aspi_xfer16(void __iomem *b, const u16 *tx, u16 *rx, unsigned int n)
+{
+	for (; n >= 2; n -= 2) {
+		u32 o = tx ? *tx++ : 0, v;
+
+		__raw_writel(o >> 8, b + ASPI_TXDATA);
+		aspi_wait_idle(b);
+		v = (__raw_readl(b + ASPI_RXDATA) & 0xff) << 8;
+		__raw_writel(o, b + ASPI_TXDATA);
+		aspi_wait_idle(b);
+		v |= __raw_readl(b + ASPI_RXDATA) & 0xff;
+		*rx++ = v;
+	}
 }
 
 /* RX only, sending zeros. n >= 1. */
@@ -228,7 +286,12 @@ static int aspi_transfer_one_message(struct spi_controller *ctlr, struct spi_mes
 			aspi_select(spi, cs);
 			sel = true;
 		}
-		if (t->len) {
+		if (t->len && t->bits_per_word == 16) {
+			if (t->rx_buf)
+				aspi_xfer16(b, t->tx_buf, t->rx_buf, t->len);
+			else
+				aspi_tx16(b, t->tx_buf, t->len);
+		} else if (t->len) {
 			if (t->rx_buf && t->tx_buf)
 				aspi_txrx(b, t->tx_buf, t->rx_buf, t->len);
 			else if (t->rx_buf)
@@ -412,7 +475,7 @@ static int aspi_probe(struct platform_device *pdev)
 	ctlr->dev.of_node = np;
 	ctlr->bus_num = -1;
 	ctlr->mode_bits = SPI_CPOL | SPI_CPHA | SPI_NO_CS;
-	ctlr->bits_per_word_mask = SPI_BPW_MASK(8);
+	ctlr->bits_per_word_mask = SPI_BPW_MASK(8) | SPI_BPW_MASK(16);
 	ctlr->max_speed_hz = hw->clk / 2;
 	ctlr->min_speed_hz = DIV_ROUND_UP(hw->clk, 512);
 	ctlr->use_gpio_descriptors = true;
