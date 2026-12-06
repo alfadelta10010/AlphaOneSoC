@@ -1,10 +1,14 @@
 #!/bin/bash
-# The Arty + ENC28J60 kernel: a copy of the built v13 6.8-rc1 tree (README.txt) with the GPIO interrupt
-# controller (irqchip/), the SPI host driver (spi/: spi-alphaone.c and its raw API header), the ENC28J60 fast-SPI patch (on that raw API) and kernel-enc.config (kernel.config + networking, IP autoconfig by DHCP, ENC28J60),
-# then arty-enc28j60.dtb (and -spibench.dtb). Pack with pack-enc.sh. Run on the sandbox (heavy: through its slot gate).
+# The Arty kernel (ENC28J60 + SD card + ST7735S TFT on the SPI bus): a copy of the built v13 6.8-rc1 tree (README.txt) with the GPIO interrupt
+# controller (irqchip/), the SPI host driver (spi/: spi-alphaone.c and its raw API header), the ENC28J60 fast-SPI patch (on that raw API),
+# the TFT framebuffer driver (fb/st7735fb.c) and kernel-enc.config (kernel.config + networking, IP autoconfig by DHCP, ENC28J60, MMC block + FAT, fbdev),
+# then arty-enc28j60.dtb (and -spibench.dtb). The initramfs is the rootfs cpio with a second cpio after it holding
+# /usr/bin/spibench, fbbench and blkbench (built with buildroot's NOMMU toolchain). Pack with pack-enc.sh.
+# Run on the sandbox (heavy: through its slot gate).
 #   ENC_KSRC       the built v13 kernel tree          (default $HOME/v13/lx/linux-6.8-rc1)
-#   ENC_WORK       work dir: lx/ (the copy), the DTB  (default $HOME/enc-work)
-#   ENC_INITRAMFS  the rootfs cpio built into Image   (default: sw/linux/recipe/build.sh's, $LINUX_WORK/deliver/rootfs.cpio)
+#   ENC_WORK       work dir: lx/ (the copy), the DTB, tools/  (default $HOME/enc-work)
+#   ENC_INITRAMFS  the rootfs cpio                    (default: sw/linux/recipe/build.sh's, $LINUX_WORK/deliver/rootfs.cpio)
+#   BR_CC          the tools' compiler                (default $LINUX_WORK/br/output/host/bin/riscv32-buildroot-linux-uclibc-gcc)
 #   CROSS_COMPILE  (default riscv64-unknown-elf-), JOBS (default 3)
 set -euo pipefail
 R=$(cd "$(dirname "$0")" && pwd); TOP=$(cd "$R/../.." && pwd)
@@ -18,8 +22,20 @@ cp "$R/spi/spi-alphaone.c" "$L/drivers/spi/"; cp "$R/spi/alphaone-spi.h" "$L/inc
 grep -q SPI_ALPHAONE "$L/drivers/spi/Kconfig" || patch -d "$L" -p1 < "$R/spi/kbuild.patch"
 cp "$KSRC/drivers/net/ethernet/microchip/enc28j60.c" "$L/drivers/net/ethernet/microchip/"	# pristine, then the patch
 patch -d "$L" -p1 < "$R/enc28j60-fastspi.patch"
+cp "$R/fb/st7735fb.c" "$L/drivers/video/fbdev/"
+grep -q FB_ST7735_ALPHAONE "$L/drivers/video/fbdev/Kconfig" || patch -d "$L" -p1 < "$R/fb/kbuild.patch"
+# the tools, as a second cpio after the rootfs (the kernel unpacks concatenated archives)
+LW=${LINUX_WORK:-$HOME/linux-work}; BRCC=${BR_CC:-$LW/br/output/host/bin/riscv32-buildroot-linux-uclibc-gcc}
+mkdir -p "$W/tools"; : > "$W/tools/list"
+for t in spibench fbbench blkbench; do
+	"$BRCC" -O2 -Wall -fPIC -static -Wl,-elf2flt=-r -o "$W/tools/$t" "$R/$t/$t.c"
+	echo "file /usr/bin/$t $W/tools/$t 0755 0 0" >> "$W/tools/list"
+done
+${HOSTCC:-cc} -O2 -o "$W/tools/gen_init_cpio" "$L/usr/gen_init_cpio.c"	# host tool, built directly (no kbuild before .config)
+"$W/tools/gen_init_cpio" "$W/tools/list" > "$W/tools/tools.cpio"
+cat "${ENC_INITRAMFS:-$LW/deliver/rootfs.cpio}" "$W/tools/tools.cpio" > "$W/rootfs-tools.cpio"
 cp "$R/kernel-enc.config" "$L/.config"
-"$L/scripts/config" --file "$L/.config" --set-str INITRAMFS_SOURCE "${ENC_INITRAMFS:-${LINUX_WORK:-$HOME/linux-work}/deliver/rootfs.cpio}"
+"$L/scripts/config" --file "$L/.config" --set-str INITRAMFS_SOURCE "$W/rootfs-tools.cpio"
 $K olddefconfig
 nice -n 10 $K -j"${JOBS:-3}" Image
 cp "$TOP/docs/alphaone-4x4.dts" "$TOP/docs/devicetree-4x4.dtsi" "$R"/arty-enc28j60*.dts "$W/dts/"
