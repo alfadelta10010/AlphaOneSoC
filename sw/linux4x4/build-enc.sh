@@ -1,7 +1,7 @@
 #!/bin/bash
 # The Arty kernel (ENC28J60 + SD card + ST7735S TFT on the SPI bus): a copy of the built v13 6.8-rc1 tree (README.txt) with the GPIO interrupt
 # controller (irqchip/), the SPI host driver (spi/: spi-alphaone.c and its raw API header), the ENC28J60 fast-SPI patch (on that raw API),
-# the TFT framebuffer driver (fb/st7735fb.c) and kernel-enc.config (kernel.config + networking, IP autoconfig by DHCP, ENC28J60, MMC block + FAT, fbdev),
+# the mmc_spi patch (its data stage on that raw API, a table-free CRC16), the TFT framebuffer driver (fb/st7735fb.c) and kernel-enc.config (kernel.config + networking, IP autoconfig by DHCP, ENC28J60, MMC block + FAT, fbdev),
 # then arty-enc28j60.dtb (and -spibench.dtb). The initramfs is the rootfs cpio with a second cpio after it holding
 # /usr/bin/spibench, fbbench and blkbench (built with buildroot's NOMMU toolchain). Pack with pack-enc.sh.
 # Run on the sandbox (heavy: through its slot gate).
@@ -22,6 +22,8 @@ cp "$R/spi/spi-alphaone.c" "$L/drivers/spi/"; cp "$R/spi/alphaone-spi.h" "$L/inc
 grep -q SPI_ALPHAONE "$L/drivers/spi/Kconfig" || patch -d "$L" -p1 < "$R/spi/kbuild.patch"
 cp "$KSRC/drivers/net/ethernet/microchip/enc28j60.c" "$L/drivers/net/ethernet/microchip/"	# pristine, then the patch
 patch -d "$L" -p1 < "$R/enc28j60-fastspi.patch"
+cp "$KSRC/drivers/mmc/host/mmc_spi.c" "$L/drivers/mmc/host/"			# pristine, then the patch
+patch -d "$L" -p1 < "$R/mmc_spi-fastspi.patch"
 cp "$R/fb/st7735fb.c" "$L/drivers/video/fbdev/"
 grep -q FB_ST7735_ALPHAONE "$L/drivers/video/fbdev/Kconfig" || patch -d "$L" -p1 < "$R/fb/kbuild.patch"
 # the tools, as a second cpio after the rootfs (the kernel unpacks concatenated archives)

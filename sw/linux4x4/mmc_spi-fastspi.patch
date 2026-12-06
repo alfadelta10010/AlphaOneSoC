@@ -1,0 +1,161 @@
+AlphaOneSoC: mmc_spi's data stage on spi-alphaone's raw API (alphaone_spi_raw_held(): status reads and
+the per-block message without the SPI core's per-message cost), and a table-free CRC16. See README.txt.
+
+--- a/drivers/mmc/host/mmc_spi.c
++++ b/drivers/mmc/host/mmc_spi.c
+@@ -26,6 +26,7 @@
+ 
+ #include <linux/spi/spi.h>
+ #include <linux/spi/mmc_spi.h>
++#include <linux/spi/alphaone-spi.h>
+ 
+ #include <asm/unaligned.h>
+ 
+@@ -127,8 +128,53 @@
+ 	 * This is our source of those ones.
+ 	 */
+ 	void			*ones;
++
++	/* The AlphaOneSoC SPI host (spi-alphaone): raw is set when its raw API serves this
++	 * device; held while a data stage runs (the bus locked, CS# asserted), when the
++	 * status reads and host->m go through alphaone_spi_raw_held() instead of one SPI-core
++	 * message each, which on that ~1.2 MIPS core costs more than a 512-byte block.
++	 */
++	bool			raw, held;
+ };
+ 
++/* CRC16 (CCITT, as crc_itu_t()) without the table: on a core with no data cache each table
++ * lookup is a memory access that costs more than the shifts and XORs replacing it. Words are
++ * read a whole aligned u32 at a time, and the word loop is bottom-tested, one run of code in a
++ * small I-cache. Bits above 16 never reach the low 16 (only left shifts carry them, and the
++ * index takes bits 8-15), so the result is masked once at the end.
++ */
++static __always_inline u32 mmc_spi_crc16_byte(u32 crc, u32 d)
++{
++	u32 x = ((crc >> 8) ^ d) & 0xff;
++
++	x ^= x >> 4;
++	return (crc << 8) ^ (x << 12) ^ (x << 5) ^ x;
++}
++
++static u16 mmc_spi_crc16(const u8 *p, unsigned int len)
++{
++	const u8 *end = p + len;
++	u32 crc = 0;
++
++	while (p < end && ((unsigned long)p & 3))
++		crc = mmc_spi_crc16_byte(crc, *p++);
++	if (end - p >= 4) {
++		const u8 *wend = p + ((end - p) & ~3);
++
++		do {
++			u32 w = le32_to_cpup((const __le32 *)p);
++
++			crc = mmc_spi_crc16_byte(crc, w);
++			crc = mmc_spi_crc16_byte(crc, w >> 8);
++			crc = mmc_spi_crc16_byte(crc, w >> 16);
++			crc = mmc_spi_crc16_byte(crc, w >> 24);
++			p += 4;
++		} while (p != wend);
++	}
++	while (p < end)
++		crc = mmc_spi_crc16_byte(crc, *p++);
++	return crc & 0xffff;
++}
+ 
+ /****************************************************************************/
+ 
+@@ -149,11 +195,34 @@
+ 		return -EIO;
+ 	}
+ 
++	if (host->held) {
++		alphaone_spi_raw_held(host->spi, NULL, host->data->status, len, 0xff, false);
++		return 0;
++	}
++
+ 	host->status.len = len;
+ 
+ 	return spi_sync_locked(host->spi, &host->readback);
+ }
+ 
++/* host->m in a data stage: CS# is asserted (the command, or the last block, left it so). With
++ * held, one raw call per transfer; CS# ends as the message would leave it (only data messages
++ * come here: cs_change, if any, on the last transfer).
++ */
++static int mmc_spi_sync_m(struct mmc_spi_host *host)
++{
++	struct spi_transfer *t;
++
++	if (!host->held)
++		return spi_sync_locked(host->spi, &host->m);
++	list_for_each_entry(t, &host->m.transfers, transfer_list)
++		alphaone_spi_raw_held(host->spi, t->tx_buf == host->ones ? NULL : t->tx_buf,
++				      t->rx_buf, t->len, 0xff,
++				      list_is_last(&t->transfer_list, &host->m.transfers) &&
++				      !t->cs_change);
++	return 0;
++}
++
+ static int mmc_spi_skip(struct mmc_spi_host *host, unsigned long timeout,
+ 			unsigned n, u8 byte)
+ {
+@@ -603,9 +672,9 @@
+ 	u32			pattern;
+ 
+ 	if (host->mmc->use_spi_crc)
+-		scratch->crc_val = cpu_to_be16(crc_itu_t(0, t->tx_buf, t->len));
++		scratch->crc_val = cpu_to_be16(mmc_spi_crc16(t->tx_buf, t->len));
+ 
+-	status = spi_sync_locked(spi, &host->m);
++	status = mmc_spi_sync_m(host);
+ 	if (status != 0) {
+ 		dev_dbg(&spi->dev, "write error (%d)\n", status);
+ 		return status;
+@@ -722,7 +791,7 @@
+ 	}
+ 	leftover = status << 1;
+ 
+-	status = spi_sync_locked(spi, &host->m);
++	status = mmc_spi_sync_m(host);
+ 	if (status < 0) {
+ 		dev_dbg(&spi->dev, "read error %d\n", status);
+ 		return status;
+@@ -750,7 +819,7 @@
+ 	}
+ 
+ 	if (host->mmc->use_spi_crc) {
+-		u16 crc = crc_itu_t(0, t->rx_buf, t->len);
++		u16 crc = mmc_spi_crc16(t->rx_buf, t->len);
+ 
+ 		be16_to_cpus(&scratch->crc_val);
+ 		if (scratch->crc_val != crc) {
+@@ -872,7 +941,7 @@
+ 		host->early_status.tx_buf = host->early_status.rx_buf;
+ 		host->early_status.len = statlen;
+ 
+-		tmp = spi_sync_locked(spi, &host->m);
++		tmp = mmc_spi_sync_m(host);
+ 		if (tmp < 0) {
+ 			if (!data->error)
+ 				data->error = tmp;
+@@ -941,7 +1010,9 @@
+ 	/* issue command; then optionally data and stop */
+ 	status = mmc_spi_command_send(host, mrq, mrq->cmd, mrq->data != NULL);
+ 	if (status == 0 && mrq->data) {
++		host->held = host->raw;
+ 		mmc_spi_data_do(host, mrq->cmd, mrq->data, mrq->data->blksz);
++		host->held = false;
+ 
+ 		/*
+ 		 * The SPI bus is not always reliable for large data transfers.
+@@ -1218,6 +1289,9 @@
+ 	host->spi = spi;
+ 
+ 	host->ones = ones;
++	host->raw = alphaone_spi_raw_ok(spi);
++	if (host->raw)
++		dev_info(&spi->dev, "data stage on the AlphaOneSoC SPI host's raw API\n");
+ 
+ 	dev_set_drvdata(&spi->dev, mmc);
+ 
