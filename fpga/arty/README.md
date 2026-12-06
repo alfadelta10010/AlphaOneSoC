@@ -412,3 +412,57 @@ Module: the 12-pin ENC28J60 board (5V, GND, INT, CLK, SO, WOL, SCK, SI, RST, CS,
   * The laptop on the same LAN had its WiFi address set `noprefixroute`: it had no subnet route, so it sent the board's traffic through the router while the board answered it directly. The router dropped the TCP handshake's last ACK (asymmetric path); the board sat in SYN_RECV, and httpd and nc looked dead from the laptop. ICMP ping worked both ways from the laptop. Test from a host with a direct route.
   * A background `nc` that reads the terminal (`nc -l -p 5000 > /dev/null &`) is stopped by hush's job control (SIGTTIN) as soon as it reads stdin, and the TCP window then fills. Give it stdin: `< /dev/null` or a file.
   * `fpga/arty/scripts/board/lxcon.py` keeps one console open and types each line appended to a command file. Reopening the port pulses DTR, which resets the SoC.
+
+## Shared SPI bus: ENC28J60 + SD card + ST7735S TFT (12-06; bitstream t1; run dirs: the sandbox's enc work dir, c32-c43)
+
+All three devices on one bus, all in SPI mode 0. The TFT module's own SD socket is the SD card. ENC RST# and TFT RESET are tied to 3.3 V, so only software resets are used. The ENC reset hog on OUT bit 6 is gone: that bit is now TFT CS#.
+
+| Signal | Arty | SoC |
+|---|---|---|
+| ENC CS# | JC1 | `uo_out[0]` (CS# 0) |
+| MOSI (ENC SI, SD DI, TFT SDA) | JC2 | `uo_out[1]` |
+| TFT A0 (D/C) | JC3 | `uo_out[2]` |
+| SCK | JC4 | `uo_out[3]` |
+| SD CS# | JC8 | `uo_out[5]` (CS# 1) |
+| TFT CS# | JC9 | `uo_out[6]` (CS# 2; OUT resets to 0xB9, so this one starts low) |
+| MISO (ENC SO, SD DO) | JA2 | `ui_in[1]` |
+| ENC INT# | JA10 | `ui_in[7]` |
+
+**sw/bustest** (bare metal; it raises every CS# first):
+* ENC: rev 06 and PHY ID 0083/1400 at 8.77 and 13.16 MHz, the same again after the TFT traffic.
+* SD: init in 2 CMD0 tries, SDHC, 31116288 blocks; block 0 in mode 3 (`common/sd.c`) and in mode 0 at 8.77 and 13.16 MHz, CRC16 b664 each time, 55aa signature, the same after the TFT traffic.
+* TFT: a 40960 B frame takes 62.0 ms at both 13.16 and 26.3 MHz, so the bare-metal loop is the limit, not the wire. PASS.
+
+**Linux** (`sw/linux4x4`: `kernel-enc.config` now has the block layer, MMC block, FAT/VFAT and fbdev; `arty-enc28j60.dts`; `pack-enc.sh` with `STUB_CS_HIGH` 0x61):
+* At boot: `st7735fb spi0.2: fb0: 128x160 RGB565, 13157895 Hz, 16-bit SPI words`; `mmc_spi spi0.1: data stage on the AlphaOneSoC SPI host's raw API`; `mmcblk0: mmc0:0000 SC16G 14.8 GiB`, `p1` (3 MB FAT); eth0 up by DHCP.
+* The tools are in the initramfs: `blkbench`, `fbbench`, `spibench`.
+
+* **SD card** (`blkbench`; raw reads are of `/dev/mmcblk0`, 4 MiB after a cache drop, 3 runs each; FAT write is 2 MiB to a file on p1 plus fsync; FAT read reads it back after a remount, with every word checked, 0 bad in every run):
+
+  | | raw read | FAT write | FAT read |
+  |---|---|---|---|
+  | stock `mmc_spi` over the SPI core, reads at 8.77 MHz | 86-99 KB/s | 54 KB/s | 84 KB/s |
+  | same, CRC off (`mmc_core.use_spi_crc=0`) | 122 KB/s | 62 KB/s | 107 KB/s |
+  | `mmc_spi-fastspi.patch`, reads at 8.77 MHz (the DT as committed) | 203-204 KB/s | 65 KB/s | 141 KB/s |
+  | same, reads at 13.16 MHz (`rx-max-frequency` 13157895) | 215 KB/s | 64 KB/s | 147 KB/s |
+  | same, reads at 13.16 MHz, CRC off | 284-286 KB/s | 69 KB/s | 174-175 KB/s |
+
+  * A kernel profile (`CONFIG_PROFILING`, `profile=4`) of the stock raw read showed where the time went: `crc_itu_t` 21 %, the SPI core's per-message path about 27 % (`__spi_validate`, `__spi_sync`, `spi_finalize_current_message`, the pump, statistics), and the duplex byte loop 13 %. `mmc_spi` sends one message per status byte while it hunts for the data token, then one per block.
+  * The patch runs the data stage (status reads, token hunt, the block, its CRC and the early status byte) through `alphaone_spi_raw_held()`. That is a raw-API call for a device that holds the bus lock and whose last message left CS# asserted. It sends 0xff fill with an RX-only loop. The patch also replaces `crc_itu_t` with a table-free CRC16 that reads whole words. With no data cache, every table lookup is a PSRAM access.
+  * After the patch: CRC about 24 % of the read time (about 70 clocks a byte, at roughly 5 clocks an instruction in the I-cache), the RX loop about 21 % (wire-bound at 8.77 MHz), and the page-cache copy to the user buffer 16 %.
+  * Code layout matters. Before the CRC loop was bottom-tested, one build read at 171 KB/s and another at 206 KB/s, with the same source apart from a debug print. No CRC errors were logged (they were raised to warnings for that check). The 256 B direct-mapped I-cache is the likely reason.
+  * Reads at 13.16 MHz were clean on this wiring: 8 MiB verified with CRC off. They are worth only 5 % with CRC on, so the DT keeps the silicon's 8.77 MHz.
+  * CRC off is a boot argument, `mmc_core.use_spi_crc=0`. It gives +40 % on raw reads and +20 % on FAT reads, but transfer errors then go undetected. The DT keeps CRC on.
+  * Writes were not profiled. FAT write stays at about 65 KB/s in every configuration.
+* **TFT** (`fbbench /dev/fb0 20`; st7735fb, 16-bit SPI words, no byte-swap copy):
+
+  | | 13.16 MHz (DT) | 26.3 MHz |
+  |---|---|---|
+  | flush only (FBIOPAN_DISPLAY), whole frame | 31.1-36.2 ms (28-32 fps; 36.2 in one boot of four) | 31.2 ms (32 fps) |
+  | mmap + draw + pan | 41.1-43.9 ms (23-24 fps) | 41.2 ms |
+  | write() of a whole frame | 46.8-47.8 ms (21 fps) | 46.8 ms |
+  | write() of 16 rows | 7.2-7.3 ms (137-139 /s) | 7.9 ms |
+
+  The send loop costs about 40 clocks a byte: a PSRAM word load and four TXDATA stores per 4 bytes. That is longer than a byte on the wire at 13.16 MHz (32 clocks), so 26.3 MHz, outside the panel's datasheet, buys 6 %. The DT stays at 13.16 MHz. A `write()` costs the copy into the frame as well. An app that draws in the mmap and pans saves that copy, and a partial `write()` sends only the rows it touched. The `refresh_hz` attribute (`/sys/bus/spi/devices/spi0.2/refresh_hz`, 0 by default) makes a timer flush the whole frame, for apps that only draw in the mmap.
+* **Network** (ENC writes now at 13.16 MHz): PC to board 57.6-60.7 KB/s, board to PC 31.7-33.1 KB/s, MD5-exact, 2-3 rounds in each of 5 boots. That is the same as before. TX is CPU-bound, so the faster writes don't show.
+* Pitfall: `/sys/class/graphics/fb0/` has no `refresh_hz`. It is the SPI device's attribute.
