@@ -338,11 +338,12 @@
  	/* Enable interrupts */
  	enc28j60_hw_enable(priv);
  	/* check link status */
-@@ -1546,6 +1685,9 @@
+@@ -1546,6 +1685,10 @@
  	INIT_WORK(&priv->restart_work, enc28j60_restart_work_handler);
  	spi_set_drvdata(spi, priv);	/* spi to priv reference */
  	SET_NETDEV_DEV(dev, &spi->dev);
-+	priv->fast = alphaone_spi_raw_ok(spi);
++	/* fast mode's TX handoff (in_thread, tx_skb, tx_written; barrier() only) assumes one hart */
++	priv->fast = !IS_ENABLED(CONFIG_SMP) && alphaone_spi_raw_ok(spi);
 +	if (priv->fast)
 +		dev_info(&spi->dev, "fast SPI: spi-alphaone raw API\n");
  
