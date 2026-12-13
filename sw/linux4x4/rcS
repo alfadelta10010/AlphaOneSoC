@@ -1,0 +1,10 @@
+#! /bin/sh
+# The Arty network image's rcS (build-enc.sh puts it in the second initramfs cpio, over sw/linux/recipe's).
+echo "== alpha: rcS =="
+uname -a
+cat /proc/cpuinfo
+# Seed the kernel's CRNG now: a blocking /dev/random read runs its jitter-entropy loop, ~10 s of CPU on
+# this core. Left to interrupt timings it takes 7-9 minutes, and until then every random draw (an ICMP
+# reply's IP ID, for one) goes the slow way: ping 22 ms instead of 14 ms.
+dd if=/dev/random of=/dev/null bs=1 count=1 2>/dev/null &
+echo ok

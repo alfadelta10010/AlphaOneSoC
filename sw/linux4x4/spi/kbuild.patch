@@ -1,0 +1,29 @@
+--- a/drivers/spi/Kconfig
++++ b/drivers/spi/Kconfig
+@@ -739,6 +739,16 @@
+ 	help
+ 	  This is the driver for OpenCores tiny SPI master controller.
+ 
++config SPI_ALPHAONE
++	tristate "AlphaOneSoC SPI host (tiny_spi registers), polled"
++	depends on OF && GPIOLIB
++	help
++	  The SPI engine of the AlphaOneSoC GPIO block, which has the
++	  OpenCores tiny_spi register map, driven polled with GPIO chip
++	  selects and a low per-message cost. An alternative to
++	  SPI_OC_TINY on that SoC; it binds "alfadelta10010,alphaone-spi"
++	  only.
++
+ config SPI_OCTEON
+ 	tristate "Cavium OCTEON SPI controller"
+ 	depends on CAVIUM_OCTEON_SOC
+--- a/drivers/spi/Makefile
++++ b/drivers/spi/Makefile
+@@ -95,6 +95,7 @@
+ obj-$(CONFIG_SPI_NPCM_PSPI)		+= spi-npcm-pspi.o
+ obj-$(CONFIG_SPI_NXP_FLEXSPI)		+= spi-nxp-fspi.o
+ obj-$(CONFIG_SPI_OC_TINY)		+= spi-oc-tiny.o
++obj-$(CONFIG_SPI_ALPHAONE)		+= spi-alphaone.o
+ spi-octeon-objs				:= spi-cavium.o spi-cavium-octeon.o
+ obj-$(CONFIG_SPI_OCTEON)		+= spi-octeon.o
+ obj-$(CONFIG_SPI_OMAP_UWIRE)		+= spi-omap-uwire.o

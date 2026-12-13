@@ -1,0 +1,351 @@
+--- a/drivers/net/ethernet/microchip/enc28j60.c
++++ b/drivers/net/ethernet/microchip/enc28j60.c
+@@ -24,6 +24,7 @@
+ #include <linux/skbuff.h>
+ #include <linux/delay.h>
+ #include <linux/spi/spi.h>
++#include <linux/spi/alphaone-spi.h>
+ 
+ #include "enc28j60_hw.h"
+ 
+@@ -69,8 +70,37 @@
+ 	int rxfilter;
+ 	u32 msg_enable;
+ 	u8 spi_transfer_buf[SPI_TRANSFER_BUF_LEN];
++	bool fast;		/* the AlphaOneSoC SPI host's raw API (see below) */
++	bool tx_written;	/* fast: tx_skb is in the TX buffer and TXRTS is set */
++	bool in_thread;		/* fast: the IRQ thread is inside enc28j60_irq() */
++	u32 erdpt, ewrpt, etxnd;	/* fast: ERDPT, EWRPT, ETXND as the chip holds them, or ENC_PTR_UNKNOWN */
+ };
+ 
++/*
++ * Fast SPI path (AlphaOneSoC): on spi-alphaone the four primitives below use its raw API
++ * (linux/spi/alphaone-spi.h) instead of one SPI-core message per register access, which costs
++ * ~0.6 ms per message on that ~1.2 MIPS core. The raw API takes the controller's bus and I/O
++ * locks, so the bus stays shareable with other SPI devices. MAC and MII registers want 210 ns of
++ * CS# hold after the last SCK edge (ETH registers and the buffer 10 ns): asked only there.
++ *
++ * With it, frames go out from the IRQ thread, not from a work item: enc28j60_send_packet() wakes
++ * the thread (or, when it runs inside the thread's own softirqs, leaves the frame for the thread's
++ * loop), and the TX-done path frees the frame and wakes the queue with bottom halves off, so the
++ * stack's softirqs (the TSQ tasklet, the qdisc restart) run there in the thread and hand the next
++ * frame straight back. Each frame then costs no work-item and no ksoftirqd context switches, which
++ * at ~1 ms each are a large part of a frame's cost on that core.
++ *
++ * Each register access is ~0.1-0.3 ms of code on that core, so fast mode also skips the ones that
++ * change nothing: it keeps the buffer pointers ERDPT, EWRPT and ETXND as last set (and as moved by
++ * buffer reads and writes) and writes only the bytes that differ, reads a frame's pad byte so the
++ * next frame's header read starts where ERDPT already is, leaves TXRTS to the chip (it clears it
++ * when a frame ends or aborts) and writes a waiting frame before it polls the flags. Received frames
++ * go up the stack from the thread with bottom halves off (netif_receive_skb(), as from a NAPI poll),
++ * not through the backlog queue and its softirq.
++ */
++#define ENC_MAC_HOLD_NS(addr)	(((addr) & SPRD_MASK) ? 250 : 0)
++#define ENC_PTR_UNKNOWN		0xFFFFFFFFu
++
+ /* use ethtool to change the level for any given device */
+ static struct {
+ 	u32 msg_enable;
+@@ -97,6 +127,12 @@
+ 	struct spi_message msg;
+ 	int ret;
+ 
++	if (priv->fast) {
++		u8 op = ENC28J60_READ_BUF_MEM;
++
++		alphaone_spi_raw_op(priv->spi, &op, 1, NULL, data, len, 0);
++		return 0;
++	}
+ 	tx_buf[0] = ENC28J60_READ_BUF_MEM;
+ 
+ 	spi_message_init(&msg);
+@@ -123,9 +159,14 @@
+ 	struct device *dev = &priv->spi->dev;
+ 	int ret;
+ 
+-	if (len > SPI_TRANSFER_BUF_LEN - 1 || len <= 0)
++	if (len > SPI_TRANSFER_BUF_LEN - 1 || len <= 0) {
+ 		ret = -EINVAL;
+-	else {
++	} else if (priv->fast) {
++		u8 op = ENC28J60_WRITE_BUF_MEM;
++
++		alphaone_spi_raw_op(priv->spi, &op, 1, data, NULL, len, 0);
++		ret = 0;
++	} else {
+ 		priv->spi_transfer_buf[0] = ENC28J60_WRITE_BUF_MEM;
+ 		memcpy(&priv->spi_transfer_buf[1], data, len);
+ 		ret = spi_write(priv->spi, priv->spi_transfer_buf, len + 1);
+@@ -153,6 +194,12 @@
+ 		slen++;
+ 
+ 	tx_buf[0] = op | (addr & ADDR_MASK);
++	if (priv->fast) {	/* one full-duplex run: op, then slen bytes in */
++		u8 t[4] = { tx_buf[0], 0, 0, 0 }, r[4];
++
++		alphaone_spi_raw_op(priv->spi, NULL, 0, t, r, slen + 1, ENC_MAC_HOLD_NS(addr));
++		return r[slen];
++	}
+ 	ret = spi_write_then_read(priv->spi, tx_buf, 1, rx_buf, slen);
+ 	if (ret)
+ 		dev_printk(KERN_DEBUG, dev, "%s() failed: ret = %d\n",
+@@ -173,6 +220,11 @@
+ 
+ 	priv->spi_transfer_buf[0] = op | (addr & ADDR_MASK);
+ 	priv->spi_transfer_buf[1] = val;
++	if (priv->fast) {
++		alphaone_spi_raw_op(priv->spi, priv->spi_transfer_buf, 2, NULL, NULL, 0,
++				    ENC_MAC_HOLD_NS(addr));
++		return 0;
++	}
+ 	ret = spi_write(priv->spi, priv->spi_transfer_buf, 2);
+ 	if (ret && netif_msg_drv(priv))
+ 		dev_printk(KERN_DEBUG, dev, "%s() failed: ret = %d\n",
+@@ -344,6 +396,39 @@
+ }
+ 
+ /*
++ * Set ERDPT, EWRPT or ETXND (plain pointers that only the host moves, ERDPT and EWRPT also by its
++ * buffer reads and writes). Fast mode writes only the bytes the chip does not already hold
++ * (ENC_PTR_UNKNOWN differs in both).
++ */
++static void nolock_ptr_write(struct enc28j60_net *priv, u8 address, u32 *shadow, u16 data)
++{
++	if (!priv->fast) {
++		nolock_regw_write(priv, address, data);
++		return;
++	}
++	if (*shadow == data)
++		return;
++	enc28j60_set_bank(priv, address);
++	if ((u8)*shadow != (u8)data || *shadow == ENC_PTR_UNKNOWN)
++		spi_write_op(priv, ENC28J60_WRITE_CTRL_REG, address, (u8)data);
++	if ((*shadow ^ data) >> 8)
++		spi_write_op(priv, ENC28J60_WRITE_CTRL_REG, address + 1, (u8)(data >> 8));
++	*shadow = data;
++}
++
++/* where ERDPT stands after len bytes read from addr: ECON2.AUTOINC wraps it inside the RX buffer */
++static u32 erdpt_after(u16 addr, int len)
++{
++	u32 p = addr + len;
++
++	if (addr < RXSTART_INIT || addr > RXEND_INIT)
++		return ENC_PTR_UNKNOWN;
++	if (p > RXEND_INIT)
++		p -= RXEND_INIT - RXSTART_INIT + 1;
++	return p;
++}
++
++/*
+  * Buffer memory read
+  * Select the starting address and execute a SPI buffer read.
+  */
+@@ -351,7 +436,7 @@
+ 			      u8 *data)
+ {
+ 	mutex_lock(&priv->lock);
+-	nolock_regw_write(priv, ERDPTL, addr);
++	nolock_ptr_write(priv, ERDPTL, &priv->erdpt, addr);
+ #ifdef CONFIG_ENC28J60_WRITEVERIFY
+ 	if (netif_msg_drv(priv)) {
+ 		struct device *dev = &priv->spi->dev;
+@@ -365,6 +450,7 @@
+ 	}
+ #endif
+ 	spi_read_buf(priv, len, data);
++	priv->erdpt = erdpt_after(addr, len);
+ 	mutex_unlock(&priv->lock);
+ }
+ 
+@@ -378,7 +464,7 @@
+ 
+ 	mutex_lock(&priv->lock);
+ 	/* Set the write pointer to start of transmit buffer area */
+-	nolock_regw_write(priv, EWRPTL, TXSTART_INIT);
++	nolock_ptr_write(priv, EWRPTL, &priv->ewrpt, TXSTART_INIT);
+ #ifdef CONFIG_ENC28J60_WRITEVERIFY
+ 	if (netif_msg_drv(priv)) {
+ 		u16 reg;
+@@ -390,7 +476,7 @@
+ 	}
+ #endif
+ 	/* Set the TXND pointer to correspond to the packet size given */
+-	nolock_regw_write(priv, ETXNDL, TXSTART_INIT + len);
++	nolock_ptr_write(priv, ETXNDL, &priv->etxnd, TXSTART_INIT + len);
+ 	/* write per-packet control byte */
+ 	spi_write_op(priv, ENC28J60_WRITE_BUF_MEM, 0, 0x00);
+ 	if (netif_msg_hw(priv))
+@@ -398,7 +484,7 @@
+ 			   "%s() after control byte ERWPT:0x%04x\n",
+ 			   __func__, nolock_regw_read(priv, EWRPTL));
+ 	/* copy the packet into the transmit buffer */
+-	spi_write_buf(priv, len, data);
++	priv->ewrpt = spi_write_buf(priv, len, data) ? ENC_PTR_UNKNOWN : TXSTART_INIT + 1 + len;
+ 	if (netif_msg_hw(priv))
+ 		dev_printk(KERN_DEBUG, dev,
+ 			   "%s() after write packet ERWPT:0x%04x, len=%d\n",
+@@ -597,6 +683,7 @@
+ 	}
+ 	/* set receive buffer start + end */
+ 	priv->next_pk_ptr = start;
++	priv->erdpt = ENC_PTR_UNKNOWN;
+ 	nolock_regw_write(priv, ERXSTL, start);
+ 	erxrdpt = erxrdpt_workaround(priv->next_pk_ptr, start, end);
+ 	nolock_regw_write(priv, ERXRDPTL, erxrdpt);
+@@ -614,8 +701,9 @@
+ 		return;
+ 	}
+ 	/* set transmit buffer start + end */
++	priv->ewrpt = priv->etxnd = ENC_PTR_UNKNOWN;
+ 	nolock_regw_write(priv, ETXSTL, start);
+-	nolock_regw_write(priv, ETXNDL, end);
++	nolock_ptr_write(priv, ETXNDL, &priv->etxnd, end);
+ }
+ 
+ /*
+@@ -660,6 +748,7 @@
+ 	/* Clear ECON1 */
+ 	spi_write_op(priv, ENC28J60_WRITE_CTRL_REG, ECON1, 0x00);
+ 	priv->bank = 0;
++	priv->erdpt = priv->ewrpt = priv->etxnd = ENC_PTR_UNKNOWN;
+ 	priv->hw_enable = false;
+ 	priv->tx_retry_count = 0;
+ 	priv->max_pk_counter = 0;
+@@ -957,7 +1046,7 @@
+ 		if (len > MAX_FRAMELEN)
+ 			ndev->stats.rx_over_errors++;
+ 	} else {
+-		skb = netdev_alloc_skb(ndev, len + NET_IP_ALIGN);
++		skb = netdev_alloc_skb(ndev, len + 1 + NET_IP_ALIGN);
+ 		if (!skb) {
+ 			if (netif_msg_rx_err(priv))
+ 				netdev_err(ndev, "out of memory for Rx'd frame\n");
+@@ -965,16 +1054,23 @@
+ 		} else {
+ 			skb_reserve(skb, NET_IP_ALIGN);
+ 			/* copy the packet from the receive buffer */
++			/* fast: and an odd frame's pad byte, so ERDPT ends at the next frame */
+ 			enc28j60_mem_read(priv,
+ 				rx_packet_start(priv->next_pk_ptr),
+-				len, skb_put(skb, len));
++				priv->fast ? len + (len & 1) : len, skb_put(skb, len));
+ 			if (netif_msg_pktdata(priv))
+ 				dump_packet(__func__, skb->len, skb->data);
+ 			skb->protocol = eth_type_trans(skb, ndev);
+ 			/* update statistics */
+ 			ndev->stats.rx_packets++;
+ 			ndev->stats.rx_bytes += len;
+-			netif_rx(skb);
++			if (priv->fast) {	/* straight up the stack, as a NAPI poll would: no backlog queue */
++				local_bh_disable();
++				netif_receive_skb(skb);
++				local_bh_enable();
++			} else {
++				netif_rx(skb);
++			}
+ 		}
+ 	}
+ 	/*
+@@ -1076,6 +1172,23 @@
+ 	else
+ 		ndev->stats.tx_packets++;
+ 
++	if (priv->fast) {
++		struct sk_buff *skb = priv->tx_skb;
++
++		priv->tx_skb = NULL;
++		priv->tx_written = false;
++		/* TXRTS: the chip clears it when the frame ends or aborts, the TX error path itself */
++		/* softirqs raised here run at local_bh_enable(), in this thread (see above) */
++		local_bh_disable();
++		if (skb) {
++			if (!err)
++				ndev->stats.tx_bytes += skb->len;
++			dev_kfree_skb(skb);
++		}
++		netif_wake_queue(ndev);
++		local_bh_enable();
++		return;
++	}
+ 	if (priv->tx_skb) {
+ 		if (!err)
+ 			ndev->stats.tx_bytes += priv->tx_skb->len;
+@@ -1117,17 +1230,26 @@
+ 	return ret;
+ }
+ 
++static void enc28j60_hw_tx(struct enc28j60_net *priv);
++
+ static irqreturn_t enc28j60_irq(int irq, void *dev_id)
+ {
+ 	struct enc28j60_net *priv = dev_id;
+ 	struct net_device *ndev = priv->netdev;
+ 	int intflags, loop;
+ 
++	WRITE_ONCE(priv->in_thread, true);
++again:
+ 	/* disable further interrupts */
+ 	locked_reg_bfclr(priv, EIE, EIE_INTIE);
+ 
+ 	do {
+ 		loop = 0;
++		/* fast: a frame from enc28j60_send_packet() (maybe queued by this thread's softirqs) first */
++		if (priv->fast && priv->tx_skb && !priv->tx_written) {
++			priv->tx_written = true;
++			enc28j60_hw_tx(priv);
++		}
+ 		intflags = locked_regb_read(priv, EIR);
+ 		/* DMA interrupt handler (not currently used) */
+ 		if ((intflags & EIR_DMAIF) != 0) {
+@@ -1224,6 +1346,15 @@
+ 	/* re-enable interrupts */
+ 	locked_reg_bfset(priv, EIE, EIE_INTIE);
+ 
++	if (priv->fast) {
++		/* a frame queued after the last look and before in_thread clears would not wake us */
++		WRITE_ONCE(priv->in_thread, false);
++		barrier();
++		if (READ_ONCE(priv->tx_skb) && !priv->tx_written) {
++			WRITE_ONCE(priv->in_thread, true);
++			goto again;
++		}
++	}
+ 	return IRQ_HANDLED;
+ }
+ 
+@@ -1295,7 +1426,14 @@
+ 
+ 	/* Remember the skb for deferred processing */
+ 	priv->tx_skb = skb;
+-	schedule_work(&priv->tx_work);
++	if (priv->fast) {
++		/* the IRQ thread writes it: at its loop's next look if it is in there, else woken */
++		barrier();
++		if (!READ_ONCE(priv->in_thread))
++			irq_wake_thread(priv->spi->irq, priv);
++	} else {
++		schedule_work(&priv->tx_work);
++	}
+ 
+ 	return NETDEV_TX_OK;
+ }
+@@ -1348,6 +1486,7 @@
+ 	}
+ 	/* Update the MAC address (in case user has changed it) */
+ 	enc28j60_set_hw_macaddr(dev);
++	priv->tx_written = false;
+ 	/* Enable interrupts */
+ 	enc28j60_hw_enable(priv);
+ 	/* check link status */
+@@ -1546,6 +1685,10 @@
+ 	INIT_WORK(&priv->restart_work, enc28j60_restart_work_handler);
+ 	spi_set_drvdata(spi, priv);	/* spi to priv reference */
+ 	SET_NETDEV_DEV(dev, &spi->dev);
++	/* fast mode's TX handoff (in_thread, tx_skb, tx_written; barrier() only) assumes one hart */
++	priv->fast = !IS_ENABLED(CONFIG_SMP) && alphaone_spi_raw_ok(spi);
++	if (priv->fast)
++		dev_info(&spi->dev, "fast SPI: spi-alphaone raw API\n");
+ 
+ 	if (!enc28j60_chipset_init(dev)) {
+ 		if (netif_msg_probe(priv))

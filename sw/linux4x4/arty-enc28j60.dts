@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: GPL-2.0-only OR MIT
+/* AlphaOneSoC 4x4 on the Arty A7 with three devices on the SPI bus: an ENC28J60 Ethernet module, the
+ * SD card socket and the 1.8" ST7735S 128x160 TFT of the TFT module. Every device runs SPI mode 0.
+ * Wiring (fpga/arty/README.md): MOSI uo_out[1] (JC2), SCK uo_out[3] (JC4), MISO ui_in[1] (JA2: ENC SO
+ * and SD DO; the TFT has no output); CS#: ENC uo_out[0] (JC1), SD uo_out[5] (JC8), TFT uo_out[6] (JC9);
+ * TFT A0 (D/C) uo_out[2] (JC3); ENC INT# ui_in[7] (JA10); ENC RST# and TFT RESET tied to 3.3 V.
+ * OUT resets to 0xB9, which leaves bit 6 (TFT CS#) low: the stub (pack-enc.sh, STUB_CS_HIGH 0x61)
+ * raises it with the other CS# lines before SPICTL.EN.
+ *
+ * Build next to docs/alphaone-4x4.dts and docs/devicetree-4x4.dtsi:
+ *   dtc -I dts -O dtb -o arty-enc28j60.dtb arty-enc28j60.dts
+ * The kernel needs CONFIG_ALPHAONE_GPIO_INTC (sw/linux4x4/irqchip), CONFIG_ENC28J60 and, for ip=dhcp,
+ * CONFIG_IP_PNP_DHCP; CONFIG_SPI_ALPHAONE (sw/linux4x4/spi) for the fast SPI host, else spi-oc-tiny;
+ * CONFIG_MMC_SPI and CONFIG_MMC_BLOCK for the card; CONFIG_FB_ST7735_ALPHAONE (sw/linux4x4/fb) for the
+ * TFT as /dev/fb0. */
+
+/include/ "alphaone-4x4.dts"
+
+/ {
+	model = "AlphaOneSoC 4x4 (FyraCore RV32IMAC) on Arty A7, ENC28J60 + SD + ST7735S";
+
+	chosen {
+		/* ip=dhcp: the kernel configures eth0 itself (IP_PNP), so the board answers ping with no
+		 * network tools in the rootfs */
+		bootargs = "earlycon=uart8250,mmio,0x10000000 console=ttyS0,115200 rootwait ip=dhcp";
+	};
+};
+
+&soc {
+	/* GPIO input-change interrupts (src/gpio.v IN_IE/IN_IP, PLIC source 4) for the 8 ui_in pins.
+	 * reg: IN_IE + IN_IP, then the IN word (shared with the gpi chip; mapped, not requested).
+	 * Cells: <pin type>; edge types only (the hardware latches both edges, the driver filters by level). */
+	gpio_intc: interrupt-controller@10010018 {
+		compatible = "alfadelta10010,alphaone-gpio-intc";
+		reg = <0x10010018 0x8>, <0x10010004 0x4>;
+		interrupt-controller;
+		#interrupt-cells = <2>;
+		interrupt-parent = <&plic>;
+		interrupts = <4>;
+	};
+};
+
+&spi0 {
+	/* spi-alphaone (sw/linux4x4/spi): polled, word-wide loops, a low per-message cost, and a raw API
+	 * that enc28j60-fastspi.patch uses for its register accesses; spi-oc-tiny still binds through
+	 * the fallback when the kernel lacks it. Receives are capped at BAUD 2 (8.77 MHz), the fastest
+	 * the silicon reads reliably; writes run at each device's spi-max-frequency, up to clk / 2.
+	 * The Arty reads cleanly at BAUD 1 too, but the gain is small: SD raw reads 204 -> 215 KB/s,
+	 * the network unchanged (fpga/arty/README.md).
+	 * Speeds round down to clk / (2 x (BAUD + 1)): BAUD 0 26.3 MHz, 1 13.16 MHz, 2 8.77 MHz. */
+	compatible = "alfadelta10010,alphaone-spi", "opencores,tiny-spi-rtlsvn2";
+	alfadelta10010,rx-max-frequency = <8771930>;
+	cs-gpios = <&gpo 0 1>, <&gpo 5 1>, <&gpo 6 1>;
+
+	/* CS# 0 = OUT bit 0. Mode 0 (the ENC28J60 has no other). Writes at BAUD 1 = 13.16 MHz (the chip
+	 * takes up to 20 MHz), reads at BAUD 2 = 8.77 MHz (the errata want SCK >= 8 MHz for MAC/MII
+	 * access; sw/enctest reads correctly up to BAUD 1 on the board). */
+	ethernet@0 {
+		compatible = "microchip,enc28j60";
+		reg = <0>;
+		spi-max-frequency = <13157895>;
+		interrupt-parent = <&gpio_intc>;
+		interrupts = <7 2>;	/* ui_in[7], IRQ_TYPE_EDGE_FALLING (the driver toggles EIE.INTIE, so every event is a new edge) */
+		local-mac-address = [02 a1 00 00 00 01];	/* locally administered */
+	};
+
+	/* CS# 1 = OUT bit 5 (the base file's node). Mode 0, the SD card's own SPI mode (the base file's
+	 * mode 3 matched spi-oc-tiny, which kept one mode for the bus). The card's default-speed 25 MHz
+	 * rounds to BAUD 1 = 13.16 MHz for commands and writes; reads are capped at BAUD 2. With
+	 * mmc_spi-fastspi.patch the data stage runs on spi-alphaone's raw API. */
+	mmc@1 {
+		/delete-property/ spi-cpol;
+		/delete-property/ spi-cpha;
+		spi-max-frequency = <25000000>;
+		status = "okay";
+	};
+
+	/* CS# 2 = OUT bit 6, D/C OUT bit 2, RESET tied high (a software reset only). The ST7735S
+	 * datasheet's write cycle is 66 ns (15 MHz): BAUD 1 = 13.16 MHz is within it. BAUD 0 = 26.3 MHz
+	 * gained only 6 % (a frame 31.2 ms, not 33.2): the send loop, not the wire, sets the speed, so
+	 * the panel stays within its datasheet. MADCTL 0x00: the module's 128x160 glass
+	 * from RAM (0, 0), RGB (fpga/arty/README.md, fw/tft_bars.S). */
+	tft@2 {
+		compatible = "alfadelta10010,st7735-fb";
+		reg = <2>;
+		spi-max-frequency = <13157895>;
+		dc-gpios = <&gpo 2 0>;
+		width = <128>;
+		height = <160>;
+		alfadelta10010,madctl = <0x00>;
+	};
+};

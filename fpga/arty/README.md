@@ -321,3 +321,184 @@ v9, the fix at ab7828f (`$ARTY_WORK/tft/r8/`; sd.c and SD_CARD_INIT drain with 0
 | spi_mixed, sd_init, sd_cs | PASS |
 
 The SF8 gap and the sd_reboot_wb known gap above are closed on this card. A CMD24 cut while waiting for its token was not part of these runs.
+
+## ENC28J60 Ethernet (12-03; bitstream t1; the TFT and SD card removed; run dirs $ARTY_WORK/enc/ and the sandbox's enc work dir)
+
+Module: the 12-pin ENC28J60 board (5V, GND, INT, CLK, SO, WOL, SCK, SI, RST, CS, 3.3, GND), powered on its 3.3 pin, 5V open, cable to a switch with a DHCP router.
+
+| ENC28J60 | Arty | SoC |
+|---|---|---|
+| 3.3 / GND | JC 6 / JC 5 | VCC 3V3 / GND |
+| SCK | JC4 | `uo_out[3]` SCK |
+| SI | JC2 | `uo_out[1]` MOSI |
+| SO | JA2 | `ui_in[1]` MISO |
+| CS | JC1 | `uo_out[0]` (resets high) |
+| RST | JC9 | `uo_out[6]` (resets low: the chip stays in reset until OUT bit 6 is set) |
+| INT | JA10 | `ui_in[7]` (GPIO input-change interrupt, PLIC 4) |
+| CLK, WOL, 5V | open | |
+
+**sw/enctest** (bare metal, SPI mode 0): EREVID 0x06 (rev B7) and PHY ID 0083/1400 read correctly at BAUD 7, 4, 3, 2 and 1 (3.3 to 13.2 MHz); a DMA checksum's DMAIF takes INT# low, GPIO IN_IP bit 7 catches the edge, and clearing DMAIF takes INT# high. Link 0 when read 2 ms after reset (Linux sees the link come up 0.9 s after opening the device).
+
+**Linux** (sw/linux4x4: `build-enc.sh`, `pack-enc.sh`, `arty-enc28j60.dts`, the `alphaone-gpio-intc` irqchip; kernel 6.8-rc1 + networking, Image 3.0 MB, `ip=dhcp`; `scripts/board/lxrun.py`):
+* First boot: `enc28j60 spi0.0: chip not found`. No loader set SPICTL.EN (boot contract rule 3; `spi-oc-tiny` never writes it), so MOSI and SCK stayed on the GPIO OUT bits. `sw/linux/recipe/stub.S` now sets it, with every CS# high, before it jumps to the kernel.
+* Second boot: `/soc/interrupt-controller@10010018: 8 input-change interrupts on parent irq 4`; eth0 link up, half duplex (10BASE-T); `IP-Config: Got DHCP answer from 192.168.1.1, my address is 192.168.1.162`. `/proc/interrupts`: `alphaone-gpio 7 Edge enc28j60`, counting with the traffic (145, then 228 during the pings below).
+* Ping from a laptop on the same switch: 15/15 replies, then 30/30 and 30/30, all at 56 bytes, and 10/10 at 1400 bytes, so 0 % loss. The first run also shows 5 send errors ("+5 errors"); I didn't look into them. RTT 78-135 ms at 56 bytes and 109-160 ms at 1400 bytes: the SPI is polled, at 8.77 MHz.
+* eth0's RX `drop` counter climbs with background traffic (36 at the first read, 56 four reads later). I take these to be frames that no protocol handler takes, IPv6 and multicast with IPv6 off, but I have not checked that.
+* Network tools (12-03): `sw/linux/recipe/build.sh` rebuilt from scratch on the sandbox in 24 min. Its busybox now has ifconfig, ip, route, ping, udhcpc, nc, wget, httpd, nslookup, arp, netstat, traceroute and tftp, and `/etc/resolv.conf` is a link to `/proc/net/pnp`, which `ip=dhcp` fills. The rootfs is 362 KB and the Image 3.09 MB (`build-enc.sh` takes that rootfs). On the board:
+  * `ifconfig`, `ip route` and `arp` show eth0 (interrupt 7) and the default route via 192.168.1.1.
+  * `ping 192.168.1.1` 4/4; `nslookup example.com` resolves through the router; `wget http://example.com/` fetches the page.
+* Throughput, link 10 Mbit/s half duplex. Every TCP test ran between the board and the sandbox PC, wired on the same switch:
+
+  | direction | test | result |
+  |---|---|---|
+  | board to PC | `nc -l -p 5001 < 512 KiB` | 524,288 B in 35.9 s = 14.6 KB/s (117 kbit/s), steady |
+  | board to PC | busybox `httpd`, `curl` of 512 KiB | 524,288 B in 31.9 s = 16.4 KB/s (131 kbit/s); a missing file gives 404 |
+  | PC to board | 512 KiB to `nc -l -p 5000 > /tmp/rx`, sender's SO_SNDBUF 4 KB | 524,288 B, all of it in /tmp/rx, in 37.0 s = 14.2 KB/s (113 kbit/s) |
+  | internet to board | `wget` of a 138,611 B file from deb.debian.org, 3 times | 415,833 B in 28 s (1 s clock, DNS and connection setup included) = about 15 KB/s |
+
+  About 1.2 % of the wire rate. The cost is probably the polled SPI path, with a byte-level `spi-oc-tiny` transfer per byte at 8.77 MHz from a 52.63 MHz core that fetches from QSPI PSRAM, but no profile was taken.
+* **Faster (12-03, `sw/linux4x4/enc28j60-fastspi.patch`; its fast-cs form was superseded on 12-04 by the SPI host driver, below).** During a transfer the CPU was busy about 100 % of the time (`/proc/stat`), so the link was not the limit; the core runs Linux at about 1.2 M instructions/s.
+  * A kernel profile (`CONFIG_PROFILING`, `profile=3`, `/proc/profile` read back over httpd) put about half the busy time in the SPI core: validation, statistics, delays and gpiod CS# toggles, once per message. The enc28j60 driver sends one message per register access. The SPI byte loop itself took 5 %, and TCP/IP under 5 %.
+  * The patch adds a DT property, `alfadelta10010,fast-cs = <&gpo 0>`. With it, the driver's four SPI primitives drive tiny_spi and the CS# bit directly and polled, mirroring spi-oc-tiny's polled loop. The 210 ns CS# hold applies only to MAC/MII registers; ndelay's 64-bit divide costs more than the access.
+  * Results with the sandbox PC on the same switch, 512 KiB of random data each way, MD5 checked on the PC: 3 rounds, then 2 more on the clean rebuild from the committed scripts.
+
+    | | before | fast SPI |
+    |---|---|---|
+    | PC to board | 14.2 KB/s | 55.5-55.8 KB/s (3.9x) |
+    | board to PC | 14.3 KB/s | 30.9-31.1 KB/s (2.2x) |
+    | ping from the laptop | 78-135 ms | 25-84 ms, 36 ms average |
+
+  * Every round trip was MD5-identical.
+  * TX keeps one frame in flight, with a workqueue hop and an IRQ-thread hop per frame; changing that would mean reworking the driver.
+  * BAUD 1 (13.2 MHz) gave TX +3 %. The run lost its link at 108 s, but the cable turned out to be failing, so that run shows nothing about BAUD 1; the DT stays at BAUD 2.
+* **SPI host driver (12-04, `sw/linux4x4/spi/`).** `spi-alphaone` replaces `spi-oc-tiny` in `kernel-enc.config`, and the fast-cs patch above is gone: `enc28j60-fastspi.patch` now uses the driver's raw API, which shares the bus with the other SPI devices (TFT, SD card).
+  * One `transfer_one_message` per message. Mode and BAUD are written before CS# asserts, and CS# is written directly with the gpio-mmio shadow kept in step, not through gpiolib.
+  * TX bytes are not polled: a TXDATA write waits in hardware while the holding register is full, and any OUT, CONTROL or BAUD write waits until the engine is idle.
+  * Buffers move as words, one PSRAM access per 4 bytes, and MMIO in the loops is unfenced. Loops are bottom-tested and kept in small functions: the I-cache is 256 B direct-mapped, and a loop whose test lands apart from its body evicts itself.
+  * `alfadelta10010,rx-max-frequency` caps SCK for transfers that receive (BAUD 2, the silicon's read limit); writes may run up to clk / 2.
+  * Raw API (`alphaone-spi.h`): one call per access. Its short path (up to 8 bytes) is inline in the caller. It skips the mutexes when nothing else can be on the bus: one CPU, no kernel preemption, no message in progress, no bus lock. It runs with interrupts off and read-modify-writes the OUT register for CS#. Otherwise it takes the I/O mutex, and the bus lock mutex while a bus lock is held.
+  * Cost model, measured: on this core an access costs its code (cold out-of-line calls into gpio-mmio or the mutexes) and its PSRAM loads more than its bytes on the wire. A first raw API that called out per access was slower than the fast-cs patch (read_op 265 us). Also, gpio-mmio's `bgpio_bits` follows `ngpios` (8), not the 32-bit register.
+  * spidev, `sw/linux4x4/spibench` on a spare CS# 1 (`arty-enc28j60-spibench.dts`, nothing fitted). Messages are 4 KB, and spidev's own copy is included:
+
+    | | spi-oc-tiny | spi-alphaone |
+    |---|---|---|
+    | TX, 26.3 MHz | 132 KB/s | 636 KB/s (4.8x) |
+    | TX, 13.2 MHz | 137 KB/s | 632 KB/s (4.6x) |
+    | TX, 8.77 MHz | 106 KB/s | 525 KB/s (4.9x) |
+    | RX (spi-oc-tiny at 26.3 MHz, spi-alphaone capped at 8.77) | 139 KB/s | 478 KB/s (3.4x) |
+    | full duplex | 115 KB/s | 360 KB/s (3.1x) |
+    | 2-byte message | 3195 us | 2058 us |
+
+  * ENC28J60 per access: a scratch timing loop in the driver, 20000 register accesses and 200 buffer accesses of each kind, 25 s after boot:
+
+    | | fast-cs patch | raw API |
+    |---|---|---|
+    | register read | 116 us | 78 us |
+    | register write | 105 us | 59 us |
+    | buffer read, 1500 B | 2920 us | 2146 us |
+    | buffer write, 1500 B | 3493 us | 1708 us |
+
+  * ENC28J60 network, same setup as above, 3 rounds each, MD5-identical:
+
+    | | stock driver, SPI core | fast-cs patch | raw API |
+    |---|---|---|---|
+    | PC to board | 14.2 KB/s (spi-oc-tiny), 28-30 KB/s (spi-alphaone) | 56.3-57.1 KB/s | 57.8-60.8 KB/s |
+    | board to PC | 14.3 KB/s (spi-oc-tiny), 21-23 KB/s (spi-alphaone) | 30.6 KB/s | 32.3-32.6 KB/s |
+
+    The fast-cs and raw API columns were measured the same day.
+  * Bus sharing: a spibench loop (full duplex 4 KB and 2-byte messages) ran on CS# 1 while the ENC28J60 moved 512 KiB each way. The transfer was MD5-identical at 40.7 / 23.2 KB/s with the CPU shared, and all 77 spibench runs completed without an error.
+* **Cabling (12-03).** The link dropped twice during transfers, and its LEDs went dark on the module and the switch. A reboot did not bring it back, and neither did the old SPI-core kernel, a chip power cycle or `ifconfig down/up`. A bare-metal PHY watch (PHCON1 0000, so not powered down and not in loopback; PHSTAT2 LSTAT 0 for 30 s) showed nothing reaching the PHY. A different cable brought the link up within 1 s. The first cable is a wall run to switch port 1, and either the run or the port is marginal; the second cable was faulty. The board is now on a third cable, on port 2.
+* Pitfalls met on the way:
+  * The laptop on the same LAN had its WiFi address set `noprefixroute`: it had no subnet route, so it sent the board's traffic through the router while the board answered it directly. The router dropped the TCP handshake's last ACK (asymmetric path); the board sat in SYN_RECV, and httpd and nc looked dead from the laptop. ICMP ping worked both ways from the laptop. Test from a host with a direct route.
+  * A background `nc` that reads the terminal (`nc -l -p 5000 > /dev/null &`) is stopped by hush's job control (SIGTTIN) as soon as it reads stdin, and the TCP window then fills. Give it stdin: `< /dev/null` or a file.
+  * `fpga/arty/scripts/board/lxcon.py` keeps one console open and types each line appended to a command file. Reopening the port pulses DTR, which resets the SoC.
+
+## Shared SPI bus: ENC28J60 + SD card + ST7735S TFT (12-06; bitstream t1; run dirs: the sandbox's enc work dir, c32-c43)
+
+All three devices on one bus, all in SPI mode 0. The TFT module's own SD socket is the SD card. ENC RST# and TFT RESET are tied to 3.3 V, so only software resets are used. The ENC reset hog on OUT bit 6 is gone: that bit is now TFT CS#.
+
+| Signal | Arty | SoC |
+|---|---|---|
+| ENC CS# | JC1 | `uo_out[0]` (CS# 0) |
+| MOSI (ENC SI, SD DI, TFT SDA) | JC2 | `uo_out[1]` |
+| TFT A0 (D/C) | JC3 | `uo_out[2]` |
+| SCK | JC4 | `uo_out[3]` |
+| SD CS# | JC8 | `uo_out[5]` (CS# 1) |
+| TFT CS# | JC9 | `uo_out[6]` (CS# 2; OUT resets to 0xB9, so this one starts low) |
+| MISO (ENC SO, SD DO) | JA2 | `ui_in[1]` |
+| ENC INT# | JA10 | `ui_in[7]` |
+
+**sw/bustest** (bare metal; it raises every CS# first):
+* ENC: rev 06 and PHY ID 0083/1400 at 8.77 and 13.16 MHz, the same again after the TFT traffic.
+* SD: init in 2 CMD0 tries, SDHC, 31116288 blocks; block 0 in mode 3 (`common/sd.c`) and in mode 0 at 8.77 and 13.16 MHz, CRC16 b664 each time, 55aa signature, the same after the TFT traffic.
+* TFT: a 40960 B frame takes 62.0 ms at both 13.16 and 26.3 MHz, so the bare-metal loop is the limit, not the wire. PASS.
+
+**Linux** (`sw/linux4x4`: `kernel-enc.config` now has the block layer, MMC block, FAT/VFAT and fbdev; `arty-enc28j60.dts`; `pack-enc.sh` with `STUB_CS_HIGH` 0x61):
+* At boot: `st7735fb spi0.2: fb0: 128x160 RGB565, 13157895 Hz, 16-bit SPI words`; `mmc_spi spi0.1: data stage on the AlphaOneSoC SPI host's raw API`; `mmcblk0: mmc0:0000 SC16G 14.8 GiB`, `p1` (3 MB FAT); eth0 up by DHCP.
+* The tools are in the initramfs: `blkbench`, `fbbench`, `spibench`.
+
+* **SD card** (`blkbench`; raw reads are of `/dev/mmcblk0`, 4 MiB after a cache drop, 3 runs each; FAT write is 2 MiB to a file on p1 plus fsync; FAT read reads it back after a remount, with every word checked, 0 bad in every run):
+
+  | | raw read | FAT write | FAT read |
+  |---|---|---|---|
+  | stock `mmc_spi` over the SPI core, reads at 8.77 MHz | 86-99 KB/s | 54 KB/s | 84 KB/s |
+  | same, CRC off (`mmc_core.use_spi_crc=0`) | 122 KB/s | 62 KB/s | 107 KB/s |
+  | `mmc_spi-fastspi.patch`, reads at 8.77 MHz (the DT as committed) | 203-204 KB/s | 65 KB/s | 141 KB/s |
+  | same, reads at 13.16 MHz (`rx-max-frequency` 13157895) | 215 KB/s | 64 KB/s | 147 KB/s |
+  | same, reads at 13.16 MHz, CRC off | 284-286 KB/s | 69 KB/s | 174-175 KB/s |
+
+  * A kernel profile (`CONFIG_PROFILING`, `profile=4`) of the stock raw read showed where the time went: `crc_itu_t` 21 %, the SPI core's per-message path about 27 % (`__spi_validate`, `__spi_sync`, `spi_finalize_current_message`, the pump, statistics), and the duplex byte loop 13 %. `mmc_spi` sends one message per status byte while it hunts for the data token, then one per block.
+  * The patch runs the data stage (status reads, token hunt, the block, its CRC and the early status byte) through `alphaone_spi_raw_held()`. That is a raw-API call for a device that holds the bus lock and whose last message left CS# asserted. It sends 0xff fill with an RX-only loop. The patch also replaces `crc_itu_t` with a table-free CRC16 that reads whole words. With no data cache, every table lookup is a PSRAM access.
+  * After the patch: CRC about 24 % of the read time (about 70 clocks a byte, at roughly 5 clocks an instruction in the I-cache), the RX loop about 21 % (wire-bound at 8.77 MHz), and the page-cache copy to the user buffer 16 %.
+  * Code layout matters. Before the CRC loop was bottom-tested, one build read at 171 KB/s and another at 206 KB/s, with the same source apart from a debug print. No CRC errors were logged (they were raised to warnings for that check). The 256 B direct-mapped I-cache is the likely reason.
+  * Reads at 13.16 MHz were clean on this wiring: 8 MiB verified with CRC off. They are worth only 5 % with CRC on, so the DT keeps the silicon's 8.77 MHz.
+  * CRC off is a boot argument, `mmc_core.use_spi_crc=0`. It gives +40 % on raw reads and +20 % on FAT reads, but transfer errors then go undetected. The DT keeps CRC on.
+  * Writes were not profiled. FAT write stays at about 65 KB/s in every configuration.
+* **TFT** (`fbbench /dev/fb0 20`; st7735fb, 16-bit SPI words, no byte-swap copy):
+
+  | | 13.16 MHz (DT) | 26.3 MHz |
+  |---|---|---|
+  | flush only (FBIOPAN_DISPLAY), whole frame | 31.1-36.2 ms (28-32 fps; 36.2 in one boot of four) | 31.2 ms (32 fps) |
+  | mmap + draw + pan | 41.1-43.9 ms (23-24 fps) | 41.2 ms |
+  | write() of a whole frame | 46.8-47.8 ms (21 fps) | 46.8 ms |
+  | write() of 16 rows | 7.2-7.3 ms (137-139 /s) | 7.9 ms |
+
+  The send loop costs about 40 clocks a byte: a PSRAM word load and four TXDATA stores per 4 bytes. That is longer than a byte on the wire at 13.16 MHz (32 clocks), so 26.3 MHz, outside the panel's datasheet, buys 6 %. The DT stays at 13.16 MHz. A `write()` costs the copy into the frame as well. An app that draws in the mmap and pans saves that copy, and a partial `write()` sends only the rows it touched. The `refresh_hz` attribute (`/sys/bus/spi/devices/spi0.2/refresh_hz`, 0 by default) makes a timer flush the whole frame, for apps that only draw in the mmap.
+* **Network** (ENC writes now at 13.16 MHz): PC to board 57.6-60.7 KB/s, board to PC 31.7-33.1 KB/s, MD5-exact, 2-3 rounds in each of 5 boots. That is the same as before. TX is CPU-bound, so the faster writes don't show.
+* Pitfall: `/sys/class/graphics/fb0/` has no `refresh_hz`. It is the SPI device's attribute.
+
+## ENC28J60 send and receive path (12-13; bitstream t1; run dirs: the sandbox's enc work dir, c44-c62)
+
+* **Where the time goes.** A scratch build logged driver events (IRQ thread start and end, TXRTS, TX done, each RX frame, `start_xmit`) with the cycle counter and the idle loop's cycle total, read back through `/proc/enctrace`. During `nc` TX the core is idle 0 % of the time, during httpd's sendfile 4 %. One 1 KB `nc` segment costs about 29.5 ms of CPU:
+  * 11.6 ms from the IRQ thread's end to the next `start_xmit`: `nc`'s poll, read and write, and the TCP/IP send path;
+  * 5.4 ms to take in the peer's ACK and run it through the stack;
+  * about 8 ms in the driver and its context switches (the work item, the IRQ thread, ksoftirqd), the rest waiting for the frame on the wire.
+
+  So TX is CPU-bound, and per-packet code, not bytes, is the cost. A ping took about 14 ms of CPU from its RX interrupt to the reply's `start_xmit`, but that trace ran before the CRNG was seeded (below).
+* **Three driver steps** (`enc28j60-fastspi.patch`, fast mode only; the stock path is unchanged):
+  1. 25a748e: frames go out from the IRQ thread, not a work item. `start_xmit` wakes the thread, or leaves the frame for the thread's loop when it runs inside the thread's own softirqs. The TX-done path frees the frame and wakes the queue with BH off, so the TSQ tasklet and the qdisc hand the next frame back in the same thread.
+  2. 6412be0: no register access that changes nothing. The driver keeps ERDPT, EWRPT and ETXND as last set and as moved by buffer reads and writes, and writes only the bytes that differ. It reads an odd frame's pad byte, so the next header read starts where ERDPT already is. It leaves TXRTS to the chip, and writes a waiting frame before it polls EIR.
+  3. 90dcafc: received frames go up the stack with `netif_receive_skb()` under `local_bh_disable()`, not through `netif_rx()`'s backlog queue.
+
+  512 KiB of random data each way with the sandbox PC on the same switch, MD5 checked every time. Ping is 60 x `-i 0.537` (not a multiple of the 33.3 ms tick) with the CRNG seeded (below), min/avg:
+
+  | | d964f4b | 1: IRQ thread | 2: fewer accesses | 3: no backlog | final build (clean tree) |
+  |---|---|---|---|---|---|
+  | PC to board | 58.6 KB/s | 67.0 | 72.5 | 72.9-73.7 | 71.9-75.1 |
+  | board to PC, httpd sendfile | 56.5 KB/s | 67.6 | 68.8-69.9 | 70.2-71.1 | 69.6-70.8 |
+  | board to PC, `nc` | 32.1 KB/s | 32.4 | 33.0-33.2 | 34.0-34.3 | 33.3-33.9 |
+  | ping 56 B | 14.1/16.5 ms | 12.1/13.4 | | 11.0/12.3 | 11.2/12.5-12.7 |
+  | ping 1000 B | 18.8/21.1 ms | 16.0/17.5 | | 15.0/16.5 | 15.2/16.8 |
+
+  Steps 1-3 were built on the sandbox's scratch tree (CONFIG_PROFILING and an idle-cycle counter, neither used at run time); the last column is the committed tree.
+* **`nc` stays near 34 KB/s.** busybox `nc` reads and writes 1 KB at a time (`COMMON_BUFSIZE`). Every segment is one 1 KB write, the peer ACKs each, and the next write comes after that ACK has been through the stack, so the CPU cost per segment sets the rate. httpd's sendfile shows what the path carries with full-size segments.
+* **Ping and the CRNG.** Pings ran at 19-22 ms for the first 7 minutes after boot and at 11-14 ms after. A continuous ping put the step at 436 s of uptime, and "random: crng init done" came at 565 s. Until the kernel's CRNG is seeded, each random draw goes the slow way (an extract from the input pool, then a ChaCha block), and every ICMP reply draws one for its IP ID. TCP draws none per packet, so throughput did not move. A blocking `/dev/random` read runs the kernel's jitter-entropy loop and seeds the CRNG in 9.5 s here (uptime 59.4 to 68.9 s). The image's own rcS (1424d9d, in build-enc.sh's second cpio, over the recipe's) now starts that read in the background at boot. With it, "crng init done" comes at 34 s.
+  * Measuring: an interval that is a multiple of the tick (`-i 1` = 30 ticks) samples one phase of it. Use something like `-i 0.537`, and wait for "crng init done".
+* **Soak** (final build, after the bench): 24 rounds of 512 KiB in, the same file back out by `nc` and by httpd, and 100 pings at 0.29 s, about 50 minutes: PC to board 71.9-75.1 KB/s, `nc` 33.3-33.9 KB/s, httpd 70.0-70.8 KB/s, 0 of 2400 pings lost. The board's busybox has no `md5sum`, so the MD5s were taken on the PC: the file `nc` sent back matched the original in all 24 rounds, which covers the receive as well. httpd's MD5 was checked twice in the bench and on the last soak round, but not logged per round (`soak.sh` marked every round MISMATCH because it looked for a board-side MD5).
+* Once, on step 1's image (c59), the board answered no ping for the whole run after the seeding read, with no console message, no link change and the same DHCP address. It did not come back in 7 other boots of the new driver or the soak, and the cause is unknown.
+* Not taken:
+  * two TX slots in the ENC buffer: they would shrink the RX ring, and the CPU, not the wire, is the limit;
+  * checksum offload and scatter-gather through the ENC's DMA checksum: per-packet code costs more than the bytes;
+  * dropping the IRQ loop's last, usually empty, pass: that relies on the INT# edge after EIE.INTIE is set again, for about 3 accesses per wake;
+  * a larger `nc` buffer: that is a busybox change, not the driver.
+* **TFT pitfall:** after a power cycle the panel stayed white under both Linux and a bare-metal probe (`tfttest`: CS#/A0 levels, then init and colour fills at 411 kHz, 3.3 MHz and 13 MHz). Reseating the jumper wires, same order, fixed it: a loose contact. Under Linux `fbbench` then left its 8 bars.

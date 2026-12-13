@@ -1,0 +1,32 @@
+--- a/drivers/video/fbdev/Kconfig
++++ b/drivers/video/fbdev/Kconfig
+@@ -1843,6 +1843,19 @@
+ 	  This driver implements support for the Solomon SSD1307
+ 	  OLED controller over I2C.
+ 
++config FB_ST7735_ALPHAONE
++	tristate "Sitronix ST7735 SPI TFT framebuffer (RAM frame, NOMMU mmap)"
++	depends on FB && SPI && GPIOLIB
++	select FB_SYSMEM_HELPERS
++	select FB_PROVIDE_GET_FB_UNMAPPED_AREA if !MMU
++	help
++	  A Sitronix ST7735/ST7735S TFT (up to 132x162, RGB565) on SPI as
++	  /dev/fbN, with the frame in system RAM: mmap() on NOMMU maps the
++	  frame itself, and the panel is updated on write(), on
++	  FBIOPAN_DISPLAY, after fbcon drawing, or periodically (sysfs
++	  refresh_hz). Built for the AlphaOneSoC 4x4 on the Arty board; it
++	  binds "alfadelta10010,st7735-fb".
++
+ config FB_SM712
+ 	tristate "Silicon Motion SM712 framebuffer support"
+ 	depends on FB && PCI
+--- a/drivers/video/fbdev/Makefile
++++ b/drivers/video/fbdev/Makefile
+@@ -123,6 +123,7 @@
+ obj-$(CONFIG_FB_OF)               += offb.o
+ obj-$(CONFIG_FB_DA8XX)		  += da8xx-fb.o
+ obj-$(CONFIG_FB_SSD1307)	  += ssd1307fb.o
++obj-$(CONFIG_FB_ST7735_ALPHAONE) += st7735fb.o
+ obj-$(CONFIG_FB_SIMPLE)           += simplefb.o
+ 
+ # the test framebuffer is last
