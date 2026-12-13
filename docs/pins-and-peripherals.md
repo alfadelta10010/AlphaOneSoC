@@ -228,8 +228,8 @@ default map: its rows were `ui_in[4..7]` and its columns `uo_out[0..3]`.
 |---|---|---|---|---|---|
 | 1 | TinyTapeout wrapper | `src/tt_um_alfadelta10010_alphaone_soc.v` | built; `uo_out` from the pin flops, `0x39` in reset | 2 flops, about 10 gates | — |
 | 2 | UART | `0x1000_0000`, `src/uart.v` | built: 16550A, RX 8 / THR 1, trigger 1/2/4/7, interrupt 1 | gate harden | `ns16550a` (8250 driver), interrupt 1 |
-| 3 | GPIO | `0x1001_0000`, `src/gpio.v` | built; OUT bits 4-5 real, reset `0xB9`, reads return the GPIO outputs | 0.12 tiles, 39 flops, with 4 | `wd,mbl-gpio` (gpio-mmio) |
-| 4 | SPI transmitter | `0x1001_0020`, inside the GPIO block | built; tiny_spi IRQ enables (PLIC 2, not in the DT) | (in 3) | `spi-oc-tiny` |
+| 3 | GPIO | `0x1001_0000`, `src/gpio.v` | built; OUT bits 4-5 real, reset `0xB9`, reads return the GPIO outputs | 0.12 tiles, 39 flops, with 4 | `wd,mbl-gpio` (gpio-mmio); input-change interrupts through `alphaone-gpio-intc` (`sw/linux4x4/irqchip`, PLIC 4) |
+| 4 | SPI transmitter | `0x1001_0020`, inside the GPIO block | built; tiny_spi IRQ enables (PLIC 2, not in the DT) | (in 3) | `spi-oc-tiny`; on the Arty `spi-alphaone` (`sw/linux4x4/spi`): `mmc_spi`, `enc28j60`, `st7735fb` on one bus |
 | 5 | Gamepad | `0x1001_0010`, `src/gamepad.v`, carved out of the GPIO window by `soc_bus` | built; one pad (pad 0) | gate harden | none (bare metal) |
 | 6 | PLIC | `0x0C00_0000`, `src/plic.v` | built; 9 sources, 1 context | gate harden | `sifive,plic-1.0.0` |
 | 7 | PWM | `0x1003_0000`, `src/pwm.v` | built; 2 of 4 comparators (cmp2/3 read `0xFFFF`), no sticky / one-shot / interrupt | gate harden | `pwm-sifive` |
