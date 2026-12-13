@@ -5,7 +5,9 @@ the ones not chosen and why. Written after PR #11 (main `b8d8627`,
 2026-10-23); brought up to date after PR #14 (main `a2f7285`, 2026-10-31), by
 which time syscon (1.2), fetch word reuse (1.3) and the SPI controller (1.1)
 were merged. That tree was hardened and ported to the submission repo on
-2026-11-01 (1.6). The design's size is in whole TinyTapeout tiles with the
+2026-11-01 (1.6). **Brought up to date again on 2026-12-13 (main `3da912b`):** the 4x4
+tree (PR #20) was submitted to sky26d on 2026-11-30, and the tapeout RTL runs Linux on an
+Arty A7 with Ethernet, an SD card and a TFT (PRs #21-#24; sections 4, 5 and 9). The design's size is in whole TinyTapeout tiles with the
 shape hardened (3x4 = 12 tiles), with area utilisation and routing density as
 two separate percentages. A block's cost is in flops and µm² of standard
 cells at synthesis; estimates first written as fractions of a tile are
@@ -17,7 +19,7 @@ been synthesised; nothing here is measured unless it cites a run.
 | Decision (user, 2026-10-23 unless dated) | Consequence |
 |---|---|
 | ~~**Stay at 3x4 (12 tiles).** A 4x4 slot was considered and not taken.~~ **Superseded 2026-11-20: see the next row.** | Everything up to PR #16 was judged against the 3x4 die; a 3x4 revision is already submitted, so the 4x4 work is an upgrade. |
-| (2026-11-20, amended 2026-11-21) **4x4 (16 tiles) on sky26d; PLIC, 16550A UART (RX 8 / THR 1, trigger 1/2/4/7) with interrupt, one-pad gamepad receiver, timer/PWM with 2 comparators (PWM1 plays tones on uo_out[7]; the audio block was removed 2026-11-24), an output pinmux (a feature overlay) and an instruction cache (K4: 128 B direct-mapped, 16 B lines, 256 B from WO-77, 8 lines x 32 B with 16 B sectors from WO-cache832, `CACHE_CTL` at `0x1002_0024`, off at reset), with a new default pin map** (`uo_out[0]` OLED CS#, `[1]` MOSI, `[2]` D/C, `[3]` SCK, `[4]` UART TX, `[5]` SD CS#, `[6]` RES#/VCCEN, `[7]` PWM1; RTS# a pinmux feature; the gamepad on `ui_in[4..6]` replaces the keypad; reset `uo_out` = 0x39). User decisions 2026-11-21: cache K4 in ("caches are more important than peripherals"), paid for by the trims (UART RX 16 to 8 and one TX holding register, PWM 4 to 2 comparators, audio to one tone), watchdog interrupt mode yes, GPIO input-change interrupt no (reversed 2026-11-21: built, all 8 inputs, PLIC source 4, WO-69), SD capped at BAUD 2; if the harden misses the ceiling, trim further (gamepad), then drop audio (WO-67, not applied). PSRAM line bursts (`CACHE_CTL.PBURST`, WO-68) are built (662982d, f73a2d8), **experimental, off at reset**, for use only at 15 MHz or more with `QSPI_CFG.STREAM` = 1; the CE# bound is proved (k-induction, `mem_tcem_burst`, WO-72). The 4x4 baseline harden of main passed sign-off (`localFiles/harden-4x4-2026-11-20/RESULTS.md`): routing 53.27 % / overflow 0, hold +0.053 ns at min_ff (thinner than 3x4's +0.091). The bundle fits under the 3x4 routing ceiling (71.83 % / 117) only with every IO read registered (measured 66.04 % / 16, against 78.26 % / 4,290 combinational); the gate harden decides the final area. | The final figures come from the gate harden of the integrated tree plus the full regression; the submission-repo port is held until the user picks 3x4 or 4x4 after it. Status of each block: `docs/pins-and-peripherals.md`; loader duties and clock-dependent constants: `docs/boot-contract-4x4.md`; device tree: `docs/alphaone-4x4.dts`. |
+| (2026-11-20, amended 2026-11-21) **4x4 (16 tiles) on sky26d; PLIC, 16550A UART (RX 8 / THR 1, trigger 1/2/4/7) with interrupt, one-pad gamepad receiver, timer/PWM with 2 comparators (PWM1 plays tones on uo_out[7]; the audio block was removed 2026-11-24), an output pinmux (a feature overlay) and an instruction cache (K4: 128 B direct-mapped, 16 B lines, 256 B from WO-77, 8 lines x 32 B with 16 B sectors from WO-cache832, `CACHE_CTL` at `0x1002_0024`, off at reset), with a new default pin map** (`uo_out[0]` OLED CS#, `[1]` MOSI, `[2]` D/C, `[3]` SCK, `[4]` UART TX, `[5]` SD CS#, `[6]` RES#/VCCEN, `[7]` PWM1; RTS# a pinmux feature; the gamepad on `ui_in[4..6]` replaces the keypad; reset `uo_out` = 0x39). User decisions 2026-11-21: cache K4 in ("caches are more important than peripherals"), paid for by the trims (UART RX 16 to 8 and one TX holding register, PWM 4 to 2 comparators, audio to one tone), watchdog interrupt mode yes, GPIO input-change interrupt no (reversed 2026-11-21: built, all 8 inputs, PLIC source 4, WO-69), SD capped at BAUD 2; if the harden misses the ceiling, trim further (gamepad), then drop audio (WO-67, not applied). PSRAM line bursts (`CACHE_CTL.PBURST`, WO-68) are built (662982d, f73a2d8), **experimental, off at reset**, for use only at 15 MHz or more with `QSPI_CFG.STREAM` = 1; the CE# bound is proved (k-induction, `mem_tcem_burst`, WO-72). The 4x4 baseline harden of main passed sign-off (`localFiles/harden-4x4-2026-11-20/RESULTS.md`): routing 53.27 % / overflow 0, hold +0.053 ns at min_ff (thinner than 3x4's +0.091). The bundle fits under the 3x4 routing ceiling (71.83 % / 117) only with every IO read registered (measured 66.04 % / 16, against 78.26 % / 4,290 combinational); the gate harden decides the final area. | **Decided: 4x4 with the 256 B cache, submitted to sky26d on 2026-11-30** (the submission repository is frozen at that commit; its netlist is proven equivalent to `main`'s RTL, EQY 254 of 254, `tb/VPLAN.md` 4.4). Status of each block: `docs/pins-and-peripherals.md`; loader duties and clock-dependent constants: `docs/boot-contract-4x4.md`; device tree: `docs/alphaone-4x4.dts`. |
 | The SPI transmitter becomes a **general SPI controller**, with an **SD card and the OLED** on one bus. | Section 1.1. Merged (PR #14). |
 | **syscon** gets reboot, power-off and the rest of what a syscon block usually does. | Section 1.2. Merged (PR #12). |
 | Order: **lock the RTL**, then the **Verilator port and Linux bring-up**, then **FPGA ports** as a stretch goal. | Sections 1-2, then 3-4, then 5. |
@@ -141,7 +143,9 @@ checked in torvalds/master 2026-10-23) runs it unchanged:
   used (check the SSD1331 datasheet; the PmodOLEDrgb is wired 4-wire).
 * **Linux stack:** `spi-oc-tiny` + `gpio-mmio` (CS#, D/C, RES#) +
   `mmc_spi` (SD) + staging `fbtft` `fb_ssd1331` (OLED; confirm it is still in
-  the target kernel).
+  the target kernel). **As built on the Arty (2026-12):** `spi-alphaone`, a polled host for this
+  controller with a raw API for drivers that make many tiny accesses, replaces `spi-oc-tiny`.
+  `mmc_spi`, `enc28j60` and a new `st7735fb` run on it, all three on one bus (`sw/linux4x4`).
 * **Cost:** about +1,100 to +1,700 µm² over the old shifter (*estimate*: a
   holding register, an RX register, an 8-bit divisor and its counter, mode
   logic, a MISO synchroniser). WO-28's estimate for the design as built:
@@ -590,7 +594,14 @@ the software ladder (section 9), not for Zephyr's test suite, NuttX or Linux.
 
 ## 4. Linux bring-up
 
-**Status (2026-11-21): NOMMU M-mode Linux boots to a shell on the SoC bench** and powers off through syscon (9.5, `sw/linux`). The plan below is what was done, except the SD root filesystem and the peripheral drivers. The top rung of the software ladder (section 9), after FreeRTOS. Plan in
+**Status (2026-11-21): NOMMU M-mode Linux boots to a shell on the SoC bench** and powers off through syscon (9.5, `sw/linux`). On the 4x4 RTL (`sw/linux4x4`, V13, 2026-11-21) it boots on the bench with the UART interrupt-driven through the PLIC; with the cache on it reaches `Run /init` 1.19x sooner than with it off. **Since 2026-11-28 it also runs on the Arty A7 board** (section 5): first that shipped 4x4 image (a one-hour soak with no errors), and since 2026-12-03 a board build (`sw/linux4x4/build-enc.sh`). That build adds:
+* a GPIO input-change irqchip;
+* the `spi-alphaone` SPI host;
+* Ethernet over an ENC28J60: DHCP, about 72 KB/s in and 70 KB/s out over TCP, ping 11 ms;
+* an SD card with FAT through `mmc_spi`: raw reads 204 KB/s;
+* an ST7735S TFT as `/dev/fb0`, at about 30 frames/s.
+
+The root filesystem is still the initramfs; the SD card is mounted after boot. The plan below is what was done, except the SD root filesystem; the peripheral drivers exist in the Arty build only. The top rung of the software ladder (section 9), after FreeRTOS. Plan in
 `localFiles/PROGRESS-2026-10-12.md` section 7. In short:
 
 1. **Spike golden boot.** KianV's nommu buildroot recipe
@@ -631,6 +642,14 @@ Two kinds, both worth having:
   supplies the written word on a read/write collision, so the RAM's own
   collision behaviour does not matter.
 * Reuse the `tt_um` wrapper as the top, so the pin map is the chip's.
+
+**Status (2026-12-13):**
+* **Board twin: done on a Digilent Arty A7-100T** (`fpga/arty/`, PRs #21-#24). Every `src/` file is
+  byte-identical to the shipped tree; only `rf_top` is LUTRAM. It runs at the ship clock
+  (52.63 MHz) with the real QSPI Pmod. The bare-metal software and Linux run on it, with the SD card,
+  the TFT and an ENC28J60 Ethernet module on the SPI bus. `fpga/arty/README.md` is the bring-up log.
+* **UP5K twin:** `fpga/up5k/`, the peripherals on the TinyTapeout FPGA kit.
+* **Fast variant** (on-board DDR3 behind the request/ready port): not started.
 
 ## 6. Power
 
@@ -719,10 +738,10 @@ a PLIC (all devices polled; reversed 2026-11-20, the 4x4 branch builds one with 
    checkpoints. The boot-time DDR sweep (9.1 item 8) is in the loader (9.4).
 5. Solver stack and riscv-formal (2.2 items 1-2), in parallel with step 6.
 6. Verilator port (3), then the upper rungs: Zephyr or NuttX, and Linux
-   bring-up (4).
+   bring-up (4). Done: Linux boots on the bench (2026-11-21) and on the Arty (2026-11-28).
 7. Power: L0 measurements anytime after the lock candidate exists; the WFI
    clock gate (L3) decided by those numbers before the lock; L4 as research.
-8. FPGA ports (5).
+8. FPGA ports (5). The Arty board twin is done (PR #21, 2026-11-30); the fast variant is not.
 
 ## 9. Software ladder
 
@@ -799,7 +818,7 @@ block it comes from; the loader (rung 1) is where they all meet, and Linux
 | 5 | **FreeRTOS** (upstream RISC-V port, M-mode) | The CLINT tick, context switches, trap entry and exit, interrupt latency under load | **Done** (`sw/freertos`, 9.4). Upstream port, 100 Hz tick; U-mode tasks under PMP are not part of it |
 | 6 | **Zephyr** | Atomics, U-mode with PMP (userspace), its ns16550 and CLINT drivers, and its kernel test suite (twister) | **Started** (`sw/zephyr`, 9.5): boots, hello and the synchronization sample pass, userspace limited by 4 PMP slots; kernel tests unfinished |
 | 7 | **NuttX** | POSIX, the `nsh` shell, FAT on SD over SPI, ELF programs loaded without an MMU: the closest rung to Linux | **Started** (`sw/nuttx`, 9.5): `nsh` boots, a scripted session and poweroff pass; ELF and SD not done |
-| 8 | **Linux, NOMMU, M-mode** | Section 4 | **Boots to a shell on the bench** (`sw/linux`, 9.5), commands and poweroff through syscon; no SD, no GPIO or SPI drivers yet |
+| 8 | **Linux, NOMMU, M-mode** | Section 4 | **Boots to a shell on the bench** (`sw/linux`, 9.5), commands and poweroff through syscon. **On the Arty** (`sw/linux4x4`): GPIO interrupts, the SPI host, Ethernet (ENC28J60), the SD card (FAT) and the TFT (fb0) |
 
 Optional, anywhere after rung 1:
 
@@ -828,7 +847,7 @@ Not on the ladder:
 | SoC bench (`tb_sw`), Icarus | about 30k clocks/s, about 700 instructions/s | The reference the Verilator build is checked against (cycle-exact on the loader and hello world); smoke runs of up to a few hundred thousand instructions, minutes each |
 | Core bench with fast memory, Icarus or Verilator | 3.3 clocks per instruction, 13x fewer than the SoC bench | Short benchmark runs; no QSPI and no SoC peripherals |
 | SoC bench (`tb_sw`), Verilator (section 3) | about 1.0 million clocks/s, 24k instructions/s on the sandbox, untuned (about 30x Icarus) | Where rungs 1-5 run: the monitor's scripted session and FreeRTOS in about 2 minutes each, FatFs in 2, a valid CoreMark in 15, Embench; also the river_core regressions. Zephyr's test suite and Linux: hours |
-| FPGA (section 5) and silicon | real time | The interactive rungs (the monitor at a terminal, MicroPython, demos, Forth if wanted) |
+| FPGA (section 5) and silicon | real time | The interactive rungs (the monitor at a terminal, MicroPython, demos, Forth if wanted). The Arty runs Linux interactively, with the network: about 1.2 M instructions/s, a shell prompt 26 s after reset (`Run /init` at 13.5 s of kernel time) |
 
 ### 9.4 What exists and what it measured
 
