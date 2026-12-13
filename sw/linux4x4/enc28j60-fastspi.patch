@@ -8,7 +8,7 @@
  
  #include "enc28j60_hw.h"
  
-@@ -69,8 +70,35 @@
+@@ -69,8 +70,37 @@
  	int rxfilter;
  	u32 msg_enable;
  	u8 spi_transfer_buf[SPI_TRANSFER_BUF_LEN];
@@ -36,7 +36,9 @@
 + * change nothing: it keeps the buffer pointers ERDPT, EWRPT and ETXND as last set (and as moved by
 + * buffer reads and writes) and writes only the bytes that differ, reads a frame's pad byte so the
 + * next frame's header read starts where ERDPT already is, leaves TXRTS to the chip (it clears it
-+ * when a frame ends or aborts) and writes a waiting frame before it polls the flags.
++ * when a frame ends or aborts) and writes a waiting frame before it polls the flags. Received frames
++ * go up the stack from the thread with bottom halves off (netif_receive_skb(), as from a NAPI poll),
++ * not through the backlog queue and its softirq.
 + */
 +#define ENC_MAC_HOLD_NS(addr)	(((addr) & SPRD_MASK) ? 250 : 0)
 +#define ENC_PTR_UNKNOWN		0xFFFFFFFFu
@@ -44,7 +46,7 @@
  /* use ethtool to change the level for any given device */
  static struct {
  	u32 msg_enable;
-@@ -97,6 +125,12 @@
+@@ -97,6 +127,12 @@
  	struct spi_message msg;
  	int ret;
  
@@ -57,7 +59,7 @@
  	tx_buf[0] = ENC28J60_READ_BUF_MEM;
  
  	spi_message_init(&msg);
-@@ -123,9 +157,14 @@
+@@ -123,9 +159,14 @@
  	struct device *dev = &priv->spi->dev;
  	int ret;
  
@@ -74,7 +76,7 @@
  		priv->spi_transfer_buf[0] = ENC28J60_WRITE_BUF_MEM;
  		memcpy(&priv->spi_transfer_buf[1], data, len);
  		ret = spi_write(priv->spi, priv->spi_transfer_buf, len + 1);
-@@ -153,6 +192,12 @@
+@@ -153,6 +194,12 @@
  		slen++;
  
  	tx_buf[0] = op | (addr & ADDR_MASK);
@@ -87,7 +89,7 @@
  	ret = spi_write_then_read(priv->spi, tx_buf, 1, rx_buf, slen);
  	if (ret)
  		dev_printk(KERN_DEBUG, dev, "%s() failed: ret = %d\n",
-@@ -173,6 +218,11 @@
+@@ -173,6 +220,11 @@
  
  	priv->spi_transfer_buf[0] = op | (addr & ADDR_MASK);
  	priv->spi_transfer_buf[1] = val;
@@ -99,7 +101,7 @@
  	ret = spi_write(priv->spi, priv->spi_transfer_buf, 2);
  	if (ret && netif_msg_drv(priv))
  		dev_printk(KERN_DEBUG, dev, "%s() failed: ret = %d\n",
-@@ -344,6 +394,39 @@
+@@ -344,6 +396,39 @@
  }
  
  /*
@@ -139,7 +141,7 @@
   * Buffer memory read
   * Select the starting address and execute a SPI buffer read.
   */
-@@ -351,7 +434,7 @@
+@@ -351,7 +436,7 @@
  			      u8 *data)
  {
  	mutex_lock(&priv->lock);
@@ -148,7 +150,7 @@
  #ifdef CONFIG_ENC28J60_WRITEVERIFY
  	if (netif_msg_drv(priv)) {
  		struct device *dev = &priv->spi->dev;
-@@ -365,6 +448,7 @@
+@@ -365,6 +450,7 @@
  	}
  #endif
  	spi_read_buf(priv, len, data);
@@ -156,7 +158,7 @@
  	mutex_unlock(&priv->lock);
  }
  
-@@ -378,7 +462,7 @@
+@@ -378,7 +464,7 @@
  
  	mutex_lock(&priv->lock);
  	/* Set the write pointer to start of transmit buffer area */
@@ -165,7 +167,7 @@
  #ifdef CONFIG_ENC28J60_WRITEVERIFY
  	if (netif_msg_drv(priv)) {
  		u16 reg;
-@@ -390,7 +474,7 @@
+@@ -390,7 +476,7 @@
  	}
  #endif
  	/* Set the TXND pointer to correspond to the packet size given */
@@ -174,7 +176,7 @@
  	/* write per-packet control byte */
  	spi_write_op(priv, ENC28J60_WRITE_BUF_MEM, 0, 0x00);
  	if (netif_msg_hw(priv))
-@@ -398,7 +482,7 @@
+@@ -398,7 +484,7 @@
  			   "%s() after control byte ERWPT:0x%04x\n",
  			   __func__, nolock_regw_read(priv, EWRPTL));
  	/* copy the packet into the transmit buffer */
@@ -183,7 +185,7 @@
  	if (netif_msg_hw(priv))
  		dev_printk(KERN_DEBUG, dev,
  			   "%s() after write packet ERWPT:0x%04x, len=%d\n",
-@@ -597,6 +681,7 @@
+@@ -597,6 +683,7 @@
  	}
  	/* set receive buffer start + end */
  	priv->next_pk_ptr = start;
@@ -191,7 +193,7 @@
  	nolock_regw_write(priv, ERXSTL, start);
  	erxrdpt = erxrdpt_workaround(priv->next_pk_ptr, start, end);
  	nolock_regw_write(priv, ERXRDPTL, erxrdpt);
-@@ -614,8 +699,9 @@
+@@ -614,8 +701,9 @@
  		return;
  	}
  	/* set transmit buffer start + end */
@@ -202,7 +204,7 @@
  }
  
  /*
-@@ -660,6 +746,7 @@
+@@ -660,6 +748,7 @@
  	/* Clear ECON1 */
  	spi_write_op(priv, ENC28J60_WRITE_CTRL_REG, ECON1, 0x00);
  	priv->bank = 0;
@@ -210,7 +212,7 @@
  	priv->hw_enable = false;
  	priv->tx_retry_count = 0;
  	priv->max_pk_counter = 0;
-@@ -957,7 +1044,7 @@
+@@ -957,7 +1046,7 @@
  		if (len > MAX_FRAMELEN)
  			ndev->stats.rx_over_errors++;
  	} else {
@@ -219,7 +221,7 @@
  		if (!skb) {
  			if (netif_msg_rx_err(priv))
  				netdev_err(ndev, "out of memory for Rx'd frame\n");
-@@ -965,9 +1052,10 @@
+@@ -965,16 +1054,23 @@
  		} else {
  			skb_reserve(skb, NET_IP_ALIGN);
  			/* copy the packet from the receive buffer */
@@ -231,7 +233,21 @@
  			if (netif_msg_pktdata(priv))
  				dump_packet(__func__, skb->len, skb->data);
  			skb->protocol = eth_type_trans(skb, ndev);
-@@ -1076,6 +1164,23 @@
+ 			/* update statistics */
+ 			ndev->stats.rx_packets++;
+ 			ndev->stats.rx_bytes += len;
+-			netif_rx(skb);
++			if (priv->fast) {	/* straight up the stack, as a NAPI poll would: no backlog queue */
++				local_bh_disable();
++				netif_receive_skb(skb);
++				local_bh_enable();
++			} else {
++				netif_rx(skb);
++			}
+ 		}
+ 	}
+ 	/*
+@@ -1076,6 +1172,23 @@
  	else
  		ndev->stats.tx_packets++;
  
@@ -255,7 +271,7 @@
  	if (priv->tx_skb) {
  		if (!err)
  			ndev->stats.tx_bytes += priv->tx_skb->len;
-@@ -1117,17 +1222,26 @@
+@@ -1117,17 +1230,26 @@
  	return ret;
  }
  
@@ -282,7 +298,7 @@
  		intflags = locked_regb_read(priv, EIR);
  		/* DMA interrupt handler (not currently used) */
  		if ((intflags & EIR_DMAIF) != 0) {
-@@ -1224,6 +1338,15 @@
+@@ -1224,6 +1346,15 @@
  	/* re-enable interrupts */
  	locked_reg_bfset(priv, EIE, EIE_INTIE);
  
@@ -298,7 +314,7 @@
  	return IRQ_HANDLED;
  }
  
-@@ -1295,7 +1418,14 @@
+@@ -1295,7 +1426,14 @@
  
  	/* Remember the skb for deferred processing */
  	priv->tx_skb = skb;
@@ -314,7 +330,7 @@
  
  	return NETDEV_TX_OK;
  }
-@@ -1348,6 +1478,7 @@
+@@ -1348,6 +1486,7 @@
  	}
  	/* Update the MAC address (in case user has changed it) */
  	enc28j60_set_hw_macaddr(dev);
@@ -322,7 +338,7 @@
  	/* Enable interrupts */
  	enc28j60_hw_enable(priv);
  	/* check link status */
-@@ -1546,6 +1677,9 @@
+@@ -1546,6 +1685,9 @@
  	INIT_WORK(&priv->restart_work, enc28j60_restart_work_handler);
  	spi_set_drvdata(spi, priv);	/* spi to priv reference */
  	SET_NETDEV_DEV(dev, &spi->dev);
