@@ -466,3 +466,39 @@ All three devices on one bus, all in SPI mode 0. The TFT module's own SD socket 
   The send loop costs about 40 clocks a byte: a PSRAM word load and four TXDATA stores per 4 bytes. That is longer than a byte on the wire at 13.16 MHz (32 clocks), so 26.3 MHz, outside the panel's datasheet, buys 6 %. The DT stays at 13.16 MHz. A `write()` costs the copy into the frame as well. An app that draws in the mmap and pans saves that copy, and a partial `write()` sends only the rows it touched. The `refresh_hz` attribute (`/sys/bus/spi/devices/spi0.2/refresh_hz`, 0 by default) makes a timer flush the whole frame, for apps that only draw in the mmap.
 * **Network** (ENC writes now at 13.16 MHz): PC to board 57.6-60.7 KB/s, board to PC 31.7-33.1 KB/s, MD5-exact, 2-3 rounds in each of 5 boots. That is the same as before. TX is CPU-bound, so the faster writes don't show.
 * Pitfall: `/sys/class/graphics/fb0/` has no `refresh_hz`. It is the SPI device's attribute.
+
+## ENC28J60 send and receive path (12-13; bitstream t1; run dirs: the sandbox's enc work dir, c44-c62)
+
+* **Where the time goes.** A scratch build logged driver events (IRQ thread start and end, TXRTS, TX done, each RX frame, `start_xmit`) with the cycle counter and the idle loop's cycle total, read back through `/proc/enctrace`. During `nc` TX the core is idle 0 % of the time, during httpd's sendfile 4 %. One 1 KB `nc` segment costs about 29.5 ms of CPU:
+  * 11.6 ms from the IRQ thread's end to the next `start_xmit`: `nc`'s poll, read and write, and the TCP/IP send path;
+  * 5.4 ms to take in the peer's ACK and run it through the stack;
+  * about 8 ms in the driver and its context switches (the work item, the IRQ thread, ksoftirqd), the rest waiting for the frame on the wire.
+
+  So TX is CPU-bound, and per-packet code, not bytes, is the cost. A ping took about 14 ms of CPU from its RX interrupt to the reply's `start_xmit`, but that trace ran before the CRNG was seeded (below).
+* **Three driver steps** (`enc28j60-fastspi.patch`, fast mode only; the stock path is unchanged):
+  1. 25a748e: frames go out from the IRQ thread, not a work item. `start_xmit` wakes the thread, or leaves the frame for the thread's loop when it runs inside the thread's own softirqs. The TX-done path frees the frame and wakes the queue with BH off, so the TSQ tasklet and the qdisc hand the next frame back in the same thread.
+  2. 6412be0: no register access that changes nothing. The driver keeps ERDPT, EWRPT and ETXND as last set and as moved by buffer reads and writes, and writes only the bytes that differ. It reads an odd frame's pad byte, so the next header read starts where ERDPT already is. It leaves TXRTS to the chip, and writes a waiting frame before it polls EIR.
+  3. 90dcafc: received frames go up the stack with `netif_receive_skb()` under `local_bh_disable()`, not through `netif_rx()`'s backlog queue.
+
+  512 KiB of random data each way with the sandbox PC on the same switch, MD5 checked every time. Ping is 60 x `-i 0.537` (not a multiple of the 33.3 ms tick) with the CRNG seeded (below), min/avg:
+
+  | | d964f4b | 1: IRQ thread | 2: fewer accesses | 3: no backlog | final build (clean tree) |
+  |---|---|---|---|---|---|
+  | PC to board | 58.6 KB/s | 67.0 | 72.5 | 72.9-73.7 | 71.9-75.1 |
+  | board to PC, httpd sendfile | 56.5 KB/s | 67.6 | 68.8-69.9 | 70.2-71.1 | 69.6-70.8 |
+  | board to PC, `nc` | 32.1 KB/s | 32.4 | 33.0-33.2 | 34.0-34.3 | 33.6-33.8 |
+  | ping 56 B | 14.1/16.5 ms | 12.1/13.4 | | 11.0/12.3 | 11.2/12.5-12.7 |
+  | ping 1000 B | 18.8/21.1 ms | 16.0/17.5 | | 15.0/16.5 | 15.2/16.8 |
+
+  Steps 1-3 were built on the sandbox's scratch tree (CONFIG_PROFILING and an idle-cycle counter, neither used at run time); the last column is the committed tree.
+* **`nc` stays near 34 KB/s.** busybox `nc` reads and writes 1 KB at a time (`COMMON_BUFSIZE`). Every segment is one 1 KB write, the peer ACKs each, and the next write comes after that ACK has been through the stack, so the CPU cost per segment sets the rate. httpd's sendfile shows what the path carries with full-size segments.
+* **Ping and the CRNG.** Pings ran at 19-22 ms for the first 7 minutes after boot and at 11-14 ms after. A continuous ping put the step at 436 s of uptime, and "random: crng init done" came at 565 s. Until the kernel's CRNG is seeded, each random draw goes the slow way (an extract from the input pool, then a ChaCha block), and every ICMP reply draws one for its IP ID. TCP draws none per packet, so throughput did not move. A blocking `/dev/random` read runs the kernel's jitter-entropy loop and seeds the CRNG in 9.5 s here (uptime 59.4 to 68.9 s). The image's own rcS (1424d9d, in build-enc.sh's second cpio, over the recipe's) now starts that read in the background at boot. With it, "crng init done" comes at 34 s.
+  * Measuring: an interval that is a multiple of the tick (`-i 1` = 30 ticks) samples one phase of it. Use something like `-i 0.537`, and wait for "crng init done".
+* **Soak** (final build, after the bench): 24 rounds of 512 KiB in, the same file back out by `nc` and by httpd, and 100 pings at 0.29 s, about 50 minutes. The 12 rounds logged gave PC to board 71.9-75.1 KB/s, `nc` 33.6-33.8 KB/s and httpd 70.3-70.7 KB/s. The file came back MD5-exact every time, and 0 of 1200 pings were lost.
+* Once, on step 1's image (c59), the board answered no ping for the whole run after the seeding read, with no console message, no link change and the same DHCP address. It did not come back in 7 other boots of the new driver or the soak, and the cause is unknown.
+* Not taken:
+  * two TX slots in the ENC buffer: they would shrink the RX ring, and the CPU, not the wire, is the limit;
+  * checksum offload and scatter-gather through the ENC's DMA checksum: per-packet code costs more than the bytes;
+  * dropping the IRQ loop's last, usually empty, pass: that relies on the INT# edge after EIE.INTIE is set again, for about 3 accesses per wake;
+  * a larger `nc` buffer: that is a busybox change, not the driver.
+* **TFT pitfall:** after a power cycle the panel stayed white under both Linux and a bare-metal probe (`tfttest`: CS#/A0 levels, then init and colour fills at 411 kHz, 3.3 MHz and 13 MHz). Reseating the jumper wires, same order, fixed it: a loose contact. Under Linux `fbbench` then left its 8 bars.
