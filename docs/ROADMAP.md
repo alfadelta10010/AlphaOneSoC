@@ -458,6 +458,11 @@ Residuals, none a defect:
   metastability of `run` at an asynchronous release cannot be simulated.
 * The mutation re-score of the formal benches is in `tb/VPLAN.md` 4.6.
 
+The 4x4 blocks add sidecar harnesses and their covers: `plic`, `uart`,
+`gamepad`, `pwm`, `pinmux`, the cache's (`cache`, `cache_pt`, `cache_en`, `cache_ind`, `cache_data`),
+`qspi_burst_eq` and `mem_tcem_burst` (`tb/formal/*.conf`, `tb/VPLAN.md` 4.3); the count of 39
+above predates them.
+
 ISA results, traps, interrupts, PMP matching, LR/SC and counters have
 bounded riscv-formal checks and simulation, not proofs.
 
@@ -486,9 +491,10 @@ mutation survivor has a verdict (`tb/VPLAN.md` 4.2). Owed: the mutation
 re-score numbers (`tb/VPLAN.md` 4.6) and the residuals in 2.1. A re-harden
 needs the EQY, gate-level and SDF runs again (one netlist each).
 
-Latest RTL change: QSPI streaming fetch and switchable DDR, on
-`qspi-stream_alfadelta10010` (docs/verification-runbook.md describes how to
-re-run the checks above, and what to run after a QSPI change).
+Latest RTL change: the 4x4 tree (PR #20, main `e48041b`), as submitted to sky26d; its
+post-PnR netlist is proven equivalent to the RTL, EQY 254 of 254 (`tb/VPLAN.md` 4.4).
+`docs/verification-runbook.md` describes how to re-run the checks above, and what to run after
+a QSPI change.
 
 ## 3. Verilator port
 
@@ -703,7 +709,9 @@ Considered on 2026-10-22, kept for later:
   tags, about 27,000 µm² (*estimate*), far beyond what 3x4 has left. The 4x4
   slot now exists, but the peripheral set takes about 86 % of its placed-area
   headroom, so a cache needs cuts (decided 2026-11-21: K4 is in).
-  Size it first with a cache simulator on a Spike Linux trace.
+  Size it first with a cache simulator on a Spike Linux trace. **Built and
+  shipped** on the 4x4 tree: 256 B, 8 lines of 32 B with 16 B sectors,
+  `CACHE_CTL`, off at reset (section 0).
 * **JTAG debug module** (halt, resume, abstract register access; the demo
   board's RP2350 as the probe): about 17,000-34,000 µm² (*estimate*, a
   larger slot than 3x4), 3 inputs and 1 output. A UART-based debug bridge
