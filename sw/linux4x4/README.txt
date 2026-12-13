@@ -31,3 +31,5 @@ fb/            st7735fb: fbdev for the ST7735S on SPI (RGB565 frame in RAM, mmap
                as 16-bit SPI words; kbuild.patch adds it to drivers/video/fbdev
 fbbench/, blkbench/   framebuffer update rates; sequential block/file read, write and verify speed (BFLT). build-enc.sh
                puts both, with spibench, in /usr/bin through a second initramfs cpio
+rcS            this image's /etc/init.d/rcS (12-13): the base one (sw/linux/recipe/overlay) plus a background
+               /dev/random read that seeds the CRNG in ~10 s, not 7-9 minutes; in the same second cpio, over the base one
