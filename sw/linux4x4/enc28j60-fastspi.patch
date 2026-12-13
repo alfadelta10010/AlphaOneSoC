@@ -8,11 +8,13 @@
  
  #include "enc28j60_hw.h"
  
-@@ -69,8 +70,18 @@
+@@ -69,8 +70,27 @@
  	int rxfilter;
  	u32 msg_enable;
  	u8 spi_transfer_buf[SPI_TRANSFER_BUF_LEN];
 +	bool fast;		/* the AlphaOneSoC SPI host's raw API (see below) */
++	bool tx_written;	/* fast: tx_skb is in the TX buffer and TXRTS is set */
++	bool in_thread;		/* fast: the IRQ thread is inside enc28j60_irq() */
  };
  
 +/*
@@ -21,13 +23,20 @@
 + * ~0.6 ms per message on that ~1.2 MIPS core. The raw API takes the controller's bus and I/O
 + * locks, so the bus stays shareable with other SPI devices. MAC and MII registers want 210 ns of
 + * CS# hold after the last SCK edge (ETH registers and the buffer 10 ns): asked only there.
++ *
++ * With it, frames go out from the IRQ thread, not from a work item: enc28j60_send_packet() wakes
++ * the thread (or, when it runs inside the thread's own softirqs, leaves the frame for the thread's
++ * loop), and the TX-done path frees the frame and wakes the queue with bottom halves off, so the
++ * stack's softirqs (the TSQ tasklet, the qdisc restart) run there in the thread and hand the next
++ * frame straight back. Each frame then costs no work-item and no ksoftirqd context switches, which
++ * at ~1 ms each are a large part of a frame's cost on that core.
 + */
 +#define ENC_MAC_HOLD_NS(addr)	(((addr) & SPRD_MASK) ? 250 : 0)
 +
  /* use ethtool to change the level for any given device */
  static struct {
  	u32 msg_enable;
-@@ -97,6 +108,12 @@
+@@ -97,6 +117,12 @@
  	struct spi_message msg;
  	int ret;
  
@@ -40,7 +49,7 @@
  	tx_buf[0] = ENC28J60_READ_BUF_MEM;
  
  	spi_message_init(&msg);
-@@ -123,9 +140,14 @@
+@@ -123,9 +149,14 @@
  	struct device *dev = &priv->spi->dev;
  	int ret;
  
@@ -57,7 +66,7 @@
  		priv->spi_transfer_buf[0] = ENC28J60_WRITE_BUF_MEM;
  		memcpy(&priv->spi_transfer_buf[1], data, len);
  		ret = spi_write(priv->spi, priv->spi_transfer_buf, len + 1);
-@@ -153,6 +175,12 @@
+@@ -153,6 +184,12 @@
  		slen++;
  
  	tx_buf[0] = op | (addr & ADDR_MASK);
@@ -70,7 +79,7 @@
  	ret = spi_write_then_read(priv->spi, tx_buf, 1, rx_buf, slen);
  	if (ret)
  		dev_printk(KERN_DEBUG, dev, "%s() failed: ret = %d\n",
-@@ -173,6 +201,11 @@
+@@ -173,6 +210,11 @@
  
  	priv->spi_transfer_buf[0] = op | (addr & ADDR_MASK);
  	priv->spi_transfer_buf[1] = val;
@@ -82,7 +91,98 @@
  	ret = spi_write(priv->spi, priv->spi_transfer_buf, 2);
  	if (ret && netif_msg_drv(priv))
  		dev_printk(KERN_DEBUG, dev, "%s() failed: ret = %d\n",
-@@ -1546,6 +1579,9 @@
+@@ -1076,6 +1118,23 @@
+ 	else
+ 		ndev->stats.tx_packets++;
+ 
++	if (priv->fast) {
++		struct sk_buff *skb = priv->tx_skb;
++
++		priv->tx_skb = NULL;
++		priv->tx_written = false;
++		locked_reg_bfclr(priv, ECON1, ECON1_TXRTS);
++		/* softirqs raised here run at local_bh_enable(), in this thread (see above) */
++		local_bh_disable();
++		if (skb) {
++			if (!err)
++				ndev->stats.tx_bytes += skb->len;
++			dev_kfree_skb(skb);
++		}
++		netif_wake_queue(ndev);
++		local_bh_enable();
++		return;
++	}
+ 	if (priv->tx_skb) {
+ 		if (!err)
+ 			ndev->stats.tx_bytes += priv->tx_skb->len;
+@@ -1117,12 +1176,16 @@
+ 	return ret;
+ }
+ 
++static void enc28j60_hw_tx(struct enc28j60_net *priv);
++
+ static irqreturn_t enc28j60_irq(int irq, void *dev_id)
+ {
+ 	struct enc28j60_net *priv = dev_id;
+ 	struct net_device *ndev = priv->netdev;
+ 	int intflags, loop;
+ 
++	WRITE_ONCE(priv->in_thread, true);
++again:
+ 	/* disable further interrupts */
+ 	locked_reg_bfclr(priv, EIE, EIE_INTIE);
+ 
+@@ -1219,11 +1282,25 @@
+ 		/* RX handler */
+ 		if (enc28j60_rx_interrupt(ndev))
+ 			loop++;
++		/* fast: a frame from enc28j60_send_packet(), maybe queued by this thread's softirqs */
++		if (priv->fast && priv->tx_skb && !priv->tx_written) {
++			priv->tx_written = true;
++			enc28j60_hw_tx(priv);
++		}
+ 	} while (loop);
+ 
+ 	/* re-enable interrupts */
+ 	locked_reg_bfset(priv, EIE, EIE_INTIE);
+ 
++	if (priv->fast) {
++		/* a frame queued after the last look and before in_thread clears would not wake us */
++		WRITE_ONCE(priv->in_thread, false);
++		barrier();
++		if (READ_ONCE(priv->tx_skb) && !priv->tx_written) {
++			WRITE_ONCE(priv->in_thread, true);
++			goto again;
++		}
++	}
+ 	return IRQ_HANDLED;
+ }
+ 
+@@ -1295,7 +1372,14 @@
+ 
+ 	/* Remember the skb for deferred processing */
+ 	priv->tx_skb = skb;
+-	schedule_work(&priv->tx_work);
++	if (priv->fast) {
++		/* the IRQ thread writes it: at its loop's next look if it is in there, else woken */
++		barrier();
++		if (!READ_ONCE(priv->in_thread))
++			irq_wake_thread(priv->spi->irq, priv);
++	} else {
++		schedule_work(&priv->tx_work);
++	}
+ 
+ 	return NETDEV_TX_OK;
+ }
+@@ -1348,6 +1432,7 @@
+ 	}
+ 	/* Update the MAC address (in case user has changed it) */
+ 	enc28j60_set_hw_macaddr(dev);
++	priv->tx_written = false;
+ 	/* Enable interrupts */
+ 	enc28j60_hw_enable(priv);
+ 	/* check link status */
+@@ -1546,6 +1631,9 @@
  	INIT_WORK(&priv->restart_work, enc28j60_restart_work_handler);
  	spi_set_drvdata(spi, priv);	/* spi to priv reference */
  	SET_NETDEV_DEV(dev, &spi->dev);
