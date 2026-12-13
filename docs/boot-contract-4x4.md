@@ -24,6 +24,8 @@ with the cache off and QSPI_CFG at its reset value (SDR, streaming per the strap
    runs but MOSI and SCK stay on OUT bits 1 and 3 (`src/spi.v`: every pin update is `if (en)`), so
    SD and OLED transfers, including the SD init of step 4, fail silently. Set it only with every
    CS# high (the 0 to 1 edge can move SCK).
+   For Linux, `sw/linux/recipe/stub.S` does it before it jumps to the kernel, with every CS# high
+   (`STUB_CS_HIGH`; the Arty bus's pack passes 0x61). `spi-alphaone` does not write EN either.
 4. **SD/OLED bus (when the board has them).** Clock at least 74 cycles (10 bytes of `0xFF`) with both
    CS# high, then CMD0 with SD CS# low, before any other SPI traffic, and after a reboot in the middle
    of a block clock `0xFF` with CS# low until the card returns `0xFF`
