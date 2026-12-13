@@ -486,7 +486,7 @@ All three devices on one bus, all in SPI mode 0. The TFT module's own SD socket 
   |---|---|---|---|---|---|
   | PC to board | 58.6 KB/s | 67.0 | 72.5 | 72.9-73.7 | 71.9-75.1 |
   | board to PC, httpd sendfile | 56.5 KB/s | 67.6 | 68.8-69.9 | 70.2-71.1 | 69.6-70.8 |
-  | board to PC, `nc` | 32.1 KB/s | 32.4 | 33.0-33.2 | 34.0-34.3 | 33.6-33.8 |
+  | board to PC, `nc` | 32.1 KB/s | 32.4 | 33.0-33.2 | 34.0-34.3 | 33.3-33.9 |
   | ping 56 B | 14.1/16.5 ms | 12.1/13.4 | | 11.0/12.3 | 11.2/12.5-12.7 |
   | ping 1000 B | 18.8/21.1 ms | 16.0/17.5 | | 15.0/16.5 | 15.2/16.8 |
 
@@ -494,7 +494,7 @@ All three devices on one bus, all in SPI mode 0. The TFT module's own SD socket 
 * **`nc` stays near 34 KB/s.** busybox `nc` reads and writes 1 KB at a time (`COMMON_BUFSIZE`). Every segment is one 1 KB write, the peer ACKs each, and the next write comes after that ACK has been through the stack, so the CPU cost per segment sets the rate. httpd's sendfile shows what the path carries with full-size segments.
 * **Ping and the CRNG.** Pings ran at 19-22 ms for the first 7 minutes after boot and at 11-14 ms after. A continuous ping put the step at 436 s of uptime, and "random: crng init done" came at 565 s. Until the kernel's CRNG is seeded, each random draw goes the slow way (an extract from the input pool, then a ChaCha block), and every ICMP reply draws one for its IP ID. TCP draws none per packet, so throughput did not move. A blocking `/dev/random` read runs the kernel's jitter-entropy loop and seeds the CRNG in 9.5 s here (uptime 59.4 to 68.9 s). The image's own rcS (1424d9d, in build-enc.sh's second cpio, over the recipe's) now starts that read in the background at boot. With it, "crng init done" comes at 34 s.
   * Measuring: an interval that is a multiple of the tick (`-i 1` = 30 ticks) samples one phase of it. Use something like `-i 0.537`, and wait for "crng init done".
-* **Soak** (final build, after the bench): 24 rounds of 512 KiB in, the same file back out by `nc` and by httpd, and 100 pings at 0.29 s, about 50 minutes. The 12 rounds logged gave PC to board 71.9-75.1 KB/s, `nc` 33.6-33.8 KB/s and httpd 70.3-70.7 KB/s. The file came back MD5-exact every time, and 0 of 1200 pings were lost.
+* **Soak** (final build, after the bench): 24 rounds of 512 KiB in, the same file back out by `nc` and by httpd, and 100 pings at 0.29 s, about 50 minutes: PC to board 71.9-75.1 KB/s, `nc` 33.3-33.9 KB/s, httpd 70.0-70.8 KB/s, 0 of 2400 pings lost. The board's busybox has no `md5sum`, so the MD5s were taken on the PC: the file `nc` sent back matched the original in all 24 rounds, which covers the receive as well. httpd's MD5 was checked twice in the bench and on the last soak round, but not logged per round (`soak.sh` marked every round MISMATCH because it looked for a board-side MD5).
 * Once, on step 1's image (c59), the board answered no ping for the whole run after the seeding read, with no console message, no link change and the same DHCP address. It did not come back in 7 other boots of the new driver or the soak, and the cause is unknown.
 * Not taken:
   * two TX slots in the ENC buffer: they would shrink the RX ring, and the CPU, not the wire, is the limit;
