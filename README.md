@@ -14,12 +14,17 @@ By Abhiram Dasika ([alfadelta10010](https://github.com/alfadelta10010)) and Deve
 | :--- | :--- | :--- |
 | **FyraCore** | `src/fyracore.v` (+ `alu`, `branchCtrl`, `controller`, `decoder`, `signExt`, `compressed_decoder`, `muldiv`, `csr`, `pmp`) | RV32IMAC + Zicsr + Zicntr + Zifencei. Pipeline IF / EX / WB. M and U modes, 4-entry PMP plus a fixed PMA map. Shared serial multiplier/divider/shifter. |
 | Register file | `src/regFile.v`, `src/rf_top.v`, `macro/rf_top/` | Sylvain Munaut's 32x32 2R1W hard macro (synchronous read, write-first), with a bypass in the wrapper. Views, provenance and licences in `macro/rf_top/README.md`. |
-| Bus | `src/soc_bus.v` | Stateless address decode on the core's own request/ready handshake (not APB). |
+| Bus | `src/soc_bus.v` | Address decode on the core's own request/ready handshake (not APB); every IO access takes two phases and its read data comes from a register. |
 | Memory controller | `src/mem_ctrl.v`, `src/qspi_ctrl.v` | One QSPI port shared by fetch and data. Flash on CS0 (read and execute), two PSRAMs on CS1/CS2 (QPI mode). |
-| CLINT | `src/clint.v` | `mtime`, `mtimecmp`, `msip`. No PLIC. |
+| CLINT | `src/clint.v` | `mtime`, `mtimecmp`, `msip`. |
+| PLIC | `src/plic.v` | `sifive,plic-1.0.0` subset: 9 sources, one context (hart 0, M-mode). |
 | syscon | `src/syscon.v` | `FINISH` (reboot, power-off, fail), `RESET_CAUSE` (pin / soft / watchdog), `BOOT_MODE`, `CHIP_ID`, a DesignWare-style watchdog clocked from `mtime`, and the boot mailbox. Its reset request drives the whole SoC's reset. |
-| UART | `src/uart.v` | 16550-compatible subset, byte registers, polled, RTS# flow control. |
-| GPIO + OLED SPI | `src/gpio.v` | GPIO in/out and an SPI transmitter for an SSD1331 OLED. |
+| UART | `src/uart.v` | 16550A: byte registers, 8-entry RX FIFO, one TX holding register, an interrupt, RTS# flow control. |
+| GPIO + SPI | `src/gpio.v`, `src/spi.v` | GPIO in/out with an input-change interrupt on each of the 8 inputs; a general SPI controller (OpenCores `tiny_spi` registers) for the SD card and the OLED. |
+| Gamepad | `src/gamepad.v` | One-pad receiver (LATCH, CLOCK, DATA on `ui_in[4..6]`). |
+| PWM | `src/pwm.v` | `sifive,pwm0` layout, 2 comparators; PWM1 plays tones on `uo_out[7]`. |
+| Pin mux | `src/pinmux.v` | Output feature overlay (the PINMUX word in syscon). |
+| Instruction cache | `src/cache.v` | 256 B: 8 lines of 32 B with 16 B sectors; `CACHE_CTL` in syscon, off at reset. |
 | Top level | `src/alphaone_soc.v`, `src/tt_um_alfadelta10010_alphaone_soc.v` | `alphaone_soc` is the SoC; the `tt_um_*` wrapper is the TinyTapeout 24-pin top (reset asserted asynchronously, released on the second clock edge). |
 
 Memory map:
@@ -27,36 +32,46 @@ Memory map:
 | Region | Base | Size |
 | :--- | :--- | :--- |
 | CLINT | `0x0200_0000` | 64 KB |
+| PLIC | `0x0C00_0000` | 4 MB |
 | UART | `0x1000_0000` | 64 KB |
-| GPIO / OLED SPI | `0x1001_0000` | 64 KB |
-| syscon (reboot, power-off, watchdog) | `0x1002_0000` | 64 KB |
+| GPIO / SPI (the gamepad at `+0x10`) | `0x1001_0000` | 64 KB |
+| syscon (reboot, power-off, watchdog, PINMUX, CACHE_CTL) | `0x1002_0000` | 64 KB |
+| PWM | `0x1003_0000` | 64 KB |
 | Flash (read, execute) | `0x2000_0000` | 16 MB |
 | PSRAM (rwx, LR/SC, AMO) | `0x8000_0000` | 16 MB |
 
 The SoC always boots from the first byte of flash (`0x2000_0000`); there is no boot ROM.
 The QSPI pins are released while reset is high, so an external master can program the flash.
 
-## Status
+## Status (2026-12-13, main `3da912b`)
 
-- **RTL:** complete for the blocks above; on `main`.
+- **RTL:** the 4x4 SoC (16 tiles) has been on `main` since PR #20 (2026-11-28). It adds the PLIC, the
+  16550A UART, interrupts, the gamepad, PWM, the pin mux and the instruction cache to the 3x4 design.
+  It was **submitted to TinyTapeout sky26d on 2026-11-30** from the separate submission repository,
+  which is frozen. The clock is 19.00 ns (`clock_hz` 52.63 MHz; `docs/boot-contract-4x4.md` section 4).
 - **Verification:** unit benches for every block, a directed suite (about 140 tests, each
   compared instruction by instruction with Spike, also run through the whole SoC against a
   behavioural QSPI Pmod model), and a pins-only bench for the TinyTapeout wrapper. River Core
   regressions (riscv-arch-test via RISCOF, riscv-tests, riscv-dv, RRAG, torture) have found no
-  open design defect; their known false-fail classes are labelled in `plugins/`. The
-  `verif-upgrade` work adds a verification plan (`tb/VPLAN.md`), mutation testing and a formal
-  proof of the CSR file's WARL rules. The syscon work adds unit, SoC and pins-level benches
-  for reboot, power-off, the boot strap and the watchdog, with formal proofs of its reset gating.
-- **Gate level:** the 3x4 hardened netlist is proven equivalent to the RTL with EQY (`tb/eqy/`,
-  157 of 157 partitions) and runs the riscv-tests and the RISC-V arch tests through its pins,
-  with signatures matching Spike (`scripts/gl/`).
-- **Physical design:** hardens in a **3x4** TinyTapeout tile slot (12 tiles) with the
-  register-file macro, at a 19.00 ns clock target (`clock_hz` 52.63 MHz in the submission; recalibrated from 62.5 MHz,
-  `docs/boot-contract-4x4.md` section 4).
-  Hardening, precheck and gate-level tests are run from the separate TinyTapeout submission
-  repository (`sky26d`), not from this repository.
-- **Not done:** booting Linux. The ISA, privileged and boot-contract work is aimed at it,
-  but no Linux image has run on the RTL.
+  open design defect; their known false-fail classes are labelled in `plugins/`. There is also a
+  verification plan (`tb/VPLAN.md`), mutation testing, formal proofs (the CSR file's WARL rules,
+  syscon's reset gating, the cache's coherence) and SoC-level benches for the peripherals.
+- **Gate level:** the shipped 4x4 netlist is proven equivalent to the RTL with EQY (254 of 254
+  partitions, `tb/VPLAN.md` 4.4). It runs the ISA suites and the software bench, FreeRTOS included,
+  through its pins, and with SDF timing at 19 ns (`scripts/gl/`, `tb/gls_sdf/`).
+- **Software:** a flash loader, a monitor, CoreMark, Dhrystone, Embench, FatFs and FreeRTOS run on
+  the SoC bench. Zephyr and NuttX boot there. NOMMU M-mode Linux 6.8-rc1 boots to a shell
+  (`sw/`, `sw/README-os.md`, `docs/ROADMAP.md` section 9).
+- **FPGA:** the tapeout RTL runs 1-to-1 on a Digilent Arty A7-100T at 52.63 MHz (`fpga/arty/`).
+  On it, Linux (`sw/linux4x4/`) has:
+  - Ethernet through an ENC28J60 module: DHCP, about 72 KB/s in and 70 KB/s out over TCP,
+    ping 11 ms;
+  - an SD card with FAT;
+  - an ST7735S TFT as `/dev/fb0`.
+
+  All three share one SPI bus.
+- **Not done:** silicon is not back yet. Linux with an MMU would need S-mode and Sv32, which the
+  core does not have (`docs/ROADMAP.md` section 7 sizes them).
 
 ## Requirements
 
@@ -104,6 +119,8 @@ run for false passes (empty dumps, truncated programs).
 | `tests/` | `*.S` smoke programs (`make asm`), `directed/` the Spike-compared suite (`MANIFEST`, `.S`, `.ref`), `soc/` programs for the peripherals and the wrapper. |
 | `plugins/` | River Core and RISCOF integration, the RISC-V DV target and boot code. |
 | `scripts/` | Assemble/run helpers, benchmark loop, regression audit and River Core patch; `gl/` the gate-level program runs. |
+| `sw/` | Software: the flash loader, monitor, benchmarks, FatFs, FreeRTOS, the Zephyr / NuttX / Linux recipes (`README-os.md`), and `linux4x4/`, the Arty kernel with its drivers (SPI host, GPIO irqchip, ENC28J60, SD, TFT). |
+| `fpga/` | `arty/`, the Arty A7 port of the tapeout RTL (Vivado flow, board scripts, bring-up log); `up5k/`, the iCE40 UP5K twin. |
 | `macro/rf_top/` | Register-file hard macro views (GDS, LEF, liberty, hold-guard liberty), model source and licences. |
 | `libs/`, `gls_model/` | sky130 `tt` liberty and the cell models used for gate-level work. |
 | `docs/` | Design documents (below) and the datasheets they cite. |
@@ -114,12 +131,17 @@ run for false passes (empty dumps, truncated programs).
 | Document | Topic |
 | :--- | :--- |
 | `docs/FyraCore_CPU_Reference.md` | The core: pipeline, memory interface, CSRs, traps, PMP, M unit. Start here. |
+| `docs/ROADMAP.md` | Decisions, status and what comes next; the software ladder. |
 | `docs/soc-architecture.md` | Address map, boot, bus, memory controller, QSPI engine. |
+| `docs/boot-contract-4x4.md` | What the first code from flash must do on the 4x4 SoC, and the clock-dependent constants. |
+| `docs/qspi-ddr.md` | DDR flash reads and the boot-time capture sweep. |
 | `docs/pins-and-peripherals.md` | The 24 TinyTapeout pins, the demo board, UART, GPIO, OLED, interrupts. |
 | `docs/qspi-memories.md` | W25Q128JV flash and APS6404L PSRAM protocol notes. |
 | `docs/area-audit.md` | Area breakdown and the cuts applied, in TinyTapeout tiles. |
 | `docs/CLAUDE.md` | Build and test commands, architecture invariants, commit policy (agent-oriented but accurate for humans). |
 | `tb/VPLAN.md` | Requirements, which bench checks each, the mutants that measure it, open items. |
+| `sw/README-os.md`, `sw/linux4x4/README.txt` | The OS recipes; the Arty kernel's files. |
+| `fpga/arty/README.md` | The Arty port and the board bring-up, peripheral by peripheral, with measurements. |
 | `macro/rf_top/README.md` | The register-file macro: provenance, licence, simulation model. |
 
 ## Licence
